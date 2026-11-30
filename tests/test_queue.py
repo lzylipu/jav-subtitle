@@ -37,7 +37,7 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(pipeline.queue_indexed(), 0, "已有任务不重复入队")
         with connect() as conn:
             row = conn.execute("SELECT * FROM jobs WHERE video_path=?", (str(video),)).fetchone()
-        self.assertEqual(row["stage"], "extract")
+        self.assertEqual(row["stage"], "scrape", "入队先走刮削，不是直接抽音频")
         self.assertEqual(row["status"], "pending")
 
     def test_existing_chinese_srt_is_skipped_not_queued(self):
@@ -89,6 +89,32 @@ class QueueTests(unittest.TestCase):
         scan_media(str(self.tmp))
         self.assertEqual(pipeline.queue_indexed(), 1, "文件已稳定，应能入队")
 
+    def test_upgrade_keeps_audio_extracted_jobs_out_of_scrape(self):
+        """老库升级：抽好音频的留在 extract，没抽的回到 scrape。"""
+        import sqlite3
+
+        from app.config import DB_PATH
+        from app.db import init_db
+
+        for name in ("up1.mp4", "up2.mp4"):
+            (self.tmp / name).write_bytes(b"x")
+        scan_media(str(self.tmp))
+        scan_media(str(self.tmp))
+        pipeline.queue_indexed()
+        with connect() as conn:
+            ids = [r["id"] for r in conn.execute("SELECT id FROM jobs ORDER BY id").fetchall()]
+            conn.execute("UPDATE jobs SET stage='extract', audio_path='/data/audio/9.wav' WHERE id=?",
+                         (ids[-1],))
+        # 手工退回老结构（去掉两列）再 init_db，模拟 v3.10 升级
+        with sqlite3.connect(DB_PATH) as raw:
+            raw.execute("ALTER TABLE jobs DROP COLUMN scrape_round")
+            raw.execute("ALTER TABLE jobs DROP COLUMN scrape_blocked")
+        init_db()
+        with connect() as conn:
+            rows = {r["id"]: dict(r) for r in conn.execute("SELECT * FROM jobs")}
+        self.assertEqual(rows[ids[-1]]["stage"], "extract", "已抽音频的不重刮")
+        self.assertEqual(rows[ids[0]]["stage"], "scrape", "没抽音频的回刮削")
+
     def test_priority_ordering(self):
         for i in range(3):
             (self.tmp / f"v{i}.mp4").write_bytes(b"x")
@@ -98,7 +124,7 @@ class QueueTests(unittest.TestCase):
         with connect() as conn:
             ids = [r["id"] for r in conn.execute("SELECT id FROM jobs ORDER BY id").fetchall()]
             conn.execute("UPDATE jobs SET priority=10 WHERE id=?", (ids[-1],))
-        claimed = pipeline.claim("extract")
+        claimed = pipeline.claim("scrape")
         self.assertEqual(claimed["id"], ids[-1], "高优先级先出队")
 
 

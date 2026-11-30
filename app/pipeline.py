@@ -1,4 +1,4 @@
-"""Stage-separated pipeline: extract -> asr -> translate.
+"""Stage-separated pipeline: scrape -> extract -> asr -> translate.
 
 每个阶段有自己的待办队列和独立的 worker 池，所以一条片子转写时可以同时有
 其它片子在做翻译。单条片子内部仍是顺序执行，避免半截字幕。
@@ -28,7 +28,7 @@ log = logging.getLogger(__name__)
 
 WORK_DIR = DATA_DIR / "work"
 MAX_POOL = 16                      # 每阶段固定起这么多线程，实际并发由配置决定
-POOL_STAGES = ("extract", "asr", "translate")
+POOL_STAGES = ("scrape", "extract", "asr", "translate")
 
 stop_event = threading.Event()
 pause_event = threading.Event()
@@ -118,6 +118,116 @@ def blocked() -> str:
 # --------------------------------------------------------------------- stages
 
 
+def handle_scrape(job: dict, settings: Settings) -> None:
+    """第一道阶段：只去字幕站找现成字幕，绝不碰音频。
+
+    一轮刮完的三种下场：
+    - 命中中文：写成 .zh-CN.srt，任务直接完事；
+    - 命中日文：写成 .ja.srt，推进到翻译（省掉最贵的转写）；
+    - 空手而归：没刮到就排到下一轮（scrape_round + 1），轮数用完才放进抽音频队列。
+      被限流 / 网络失败（result.blocking）的一律不算「站上没有」，留给下一轮。
+    """
+    video = Path(job["video_path"])
+    root = Path(settings.media_root).expanduser().resolve()
+    if video.is_symlink() or not video.is_file():
+        finish(job["id"], "scrape", "skipped", "视频已不存在")
+        return
+    try:
+        if not video.resolve().is_relative_to(root):
+            finish(job["id"], "scrape", "skipped", "视频不在配置的媒体目录内")
+            return
+    except OSError:
+        finish(job["id"], "scrape", "skipped", "无法解析视频路径")
+        return
+
+    target, japanese = target_paths(video, settings.target_language)
+    if target.exists() and not settings.overwrite_existing:
+        finish(job["id"], "done", "skipped", "已存在中文字幕", zh_srt=str(target))
+        return
+
+    duration = float(job.get("duration") or 0.0) or asr.probe_duration(video)
+    if duration:
+        update_job(job["id"], duration=duration)
+    round_no = int(job.get("scrape_round") or 0)
+    update_job(job["id"], progress=5, scrape_blocked=0,
+               message=f"第 {round_no + 1} 轮刮削：正在字幕站查找现成字幕")
+
+    try:
+        result = scraping.scrape(video.name, settings, duration)
+    except Exception as exc:                      # noqa: BLE001 - 刮削坏了不能拖垮整条流水线
+        add_event(job["id"], f"刮削出错，留到下一轮：{type(exc).__name__}: {exc}", "warn")
+        _defer_scrape(job, settings, round_no, f"刮削出错：{type(exc).__name__}")
+        return
+
+    for line in result.tried:
+        add_event(job["id"], f"刮削 {line}", "info" if result.ok else "warn")
+
+    if result.ok and result.cues:
+        if _write_scraped(job, settings, video, target, japanese, result):
+            return
+
+    # 没刮到：先分清「站上真没有」还是「被挡了这一趟」
+    if result.blocking:
+        add_event(job["id"], f"本轮刮削被挡（{result.blocking}），留到下一轮再刮", "warn")
+        _defer_scrape(job, settings, round_no, result.blocking)
+        return
+
+    rounds = max(1, int(getattr(settings, "scrape_rounds", 2) or 1))
+    if round_no + 1 < rounds:
+        add_event(job["id"],
+                  f"第 {round_no + 1} 轮没刮到，隔一会儿再刮一轮（共 {rounds} 轮）", "info")
+        _defer_scrape(job, settings, round_no, "本轮没刮到")
+        return
+
+    add_event(job["id"],
+              f"刮了 {rounds} 轮都没有，确认站上没有，转去抽音频转写", "info")
+    advance(job["id"], "extract", 10, "字幕站没有，开始抽音频")
+
+
+def _defer_scrape(job: dict, settings: Settings, round_no: int, why: str) -> None:
+    """把任务放回刮削队列的下一轮，等间隔到了再刮。"""
+    gap = max(0.0, float(getattr(settings, "scrape_round_gap", 600.0) or 0))
+    update_job(
+        job["id"],
+        stage="scrape",
+        status="pending",
+        progress=5,
+        attempts=0,
+        scrape_round=round_no + 1,
+        scrape_blocked=1 if why else 0,
+        message=f"{why}，第 {round_no + 2} 轮再刮",
+        next_attempt_at=datetime.now(timezone.utc).timestamp() + gap,
+    )
+    add_event(job["id"],
+              f"进入「{stage_label('scrape')}」阶段：{why}，第 {round_no + 2} 轮再刮"
+              + (f"（{gap / 60:.0f} 分钟后再刮）" if gap else ""),
+              "info")
+
+
+def _write_scraped(job: dict, settings: Settings, video: Path, target: Path,
+                   japanese: Path, result) -> bool:
+    """把刮到的字幕落盘并按语言决定下一步。返回 True 表示这个任务已经收工。"""
+    rendered = subtitles.render_srt(result.cues)
+    chars = sum(len(c.text) for c in result.cues)
+    if result.language == "zh":
+        subtitles.atomic_write(target, rendered, overwrite=True)
+        finish(job["id"], "done", "done",
+               f"刮削到中文字幕（{result.source_name}，{len(result.cues)} 条）",
+               zh_srt=str(target), char_count=chars)
+        add_event(job["id"], f"用 {result.provider} 的中文字幕，跳过转写和翻译", "info")
+        return True
+
+    WORK_DIR.mkdir(parents=True, exist_ok=True)
+    working = WORK_DIR / f"{job['id']}.ja.srt"
+    subtitles.atomic_write(working, rendered, overwrite=True)
+    if settings.keep_japanese_srt:
+        subtitles.atomic_write(japanese, rendered, overwrite=True)
+    advance(job["id"], "translate", 70,
+            f"刮削到日文字幕（{result.source_name}，{len(result.cues)} 条），跳过转写",
+            ja_srt=str(working), detected_language="ja", char_count=chars)
+    return True
+
+
 def handle_extract(job: dict, settings: Settings) -> None:
     video = Path(job["video_path"])
     root = Path(settings.media_root).expanduser().resolve()
@@ -141,62 +251,16 @@ def handle_extract(job: dict, settings: Settings) -> None:
     update_job(job["id"], duration=duration, progress=5,
                message=f"时长 {duration / 60:.1f} 分钟" if duration else "已索引")
 
+    # 走到这里说明刮削已经跑完并确认站上没有（或老任务升级上来的兜底）。
+    # 已有日文字幕就直接翻译，别再抽音频。
     if japanese.is_file():
         advance(job["id"], "translate", 70, "复用已有日文字幕", ja_srt=str(japanese))
-        return
-
-    # 先问一遍字幕站：有人做过就不用转写了。
-    # 124 分钟的片子转写要二三十分钟纯 CPU 时间，能省则省。
-    # 刮削是必经步骤，不再看开关（界面已不给关）。
-    if scrape_video(job, settings, video, target, japanese):
         return
 
     audio = AUDIO_DIR / f"{job['id']}.wav"
     if not audio.exists() or audio.stat().st_size == 0:
         asr.extract_audio(video, audio)
     advance(job["id"], "asr", 10, "音频已提取", audio_path=str(audio))
-
-
-def scrape_video(job: dict, settings: Settings, video: Path,
-                 target: Path, japanese: Path) -> bool:
-    """先刮削字幕。返回 True 表示这个任务已经处理完了，调用方别再走转写。
-
-    - 找到中文：直接写成 .zh-CN.srt，任务完事；
-    - 找到日文：写成 .ja.srt，推进到翻译阶段（省掉最贵的转写）；
-    - 全都找不到：返回 False，老老实实抽音频转写。
-    """
-    update_job(job["id"], progress=8, message="正在字幕站查找现成字幕")
-    try:
-        result = scraping.scrape(video.name, settings, job.get("duration") or 0.0)
-    except Exception as exc:                      # noqa: BLE001 - 刮削坏了不能拖垮整条流水线
-        add_event(job["id"], f"刮削出错，改用转写：{type(exc).__name__}: {exc}", "warn")
-        return False
-
-    for line in result.tried:
-        add_event(job["id"], f"刮削 {line}", "info" if result.ok else "warn")
-
-    if not result.ok or not result.cues:
-        return False
-
-    rendered = subtitles.render_srt(result.cues)
-    if result.language == "zh":
-        subtitles.atomic_write(target, rendered, overwrite=True)
-        finish(job["id"], "done", "done",
-               f"刮削到中文字幕（{result.source_name}，{len(result.cues)} 条）",
-               zh_srt=str(target), char_count=sum(len(c.text) for c in result.cues))
-        add_event(job["id"], f"用 {result.provider} 的中文字幕，跳过转写和翻译", "info")
-        return True
-
-    WORK_DIR.mkdir(parents=True, exist_ok=True)
-    working = WORK_DIR / f"{job['id']}.ja.srt"
-    subtitles.atomic_write(working, rendered, overwrite=True)
-    if settings.keep_japanese_srt:
-        subtitles.atomic_write(japanese, rendered, overwrite=True)
-    advance(job["id"], "translate", 70,
-            f"刮削到日文字幕（{result.source_name}，{len(result.cues)} 条），跳过转写",
-            ja_srt=str(working), detected_language="ja",
-            char_count=sum(len(c.text) for c in result.cues))
-    return True
 
 
 def handle_asr(job: dict, settings: Settings) -> None:
@@ -367,14 +431,16 @@ def handle_translate(job: dict, settings: Settings) -> None:
            zh_srt=str(target), translate_seconds=elapsed, cached_chars=cached_chars)
 
 
-HANDLERS = {"extract": handle_extract, "asr": handle_asr, "translate": handle_translate}
+HANDLERS = {"scrape": handle_scrape, "extract": handle_extract,
+            "asr": handle_asr, "translate": handle_translate}
 
 
 # --------------------------------------------------------------------- pools
 
 
 def _worker_count(stage: str, settings: Settings) -> int:
-    return max(1, {"extract": settings.extract_workers,
+    return max(1, {"scrape": 1,          # 刮削有全局闸门，多开只会互相等
+                   "extract": settings.extract_workers,
                    "asr": settings.asr_workers,
                    "translate": settings.translate_workers}.get(stage, 1))
 
@@ -498,7 +564,7 @@ def queue_indexed(root: str | None = None, force: bool = False, limit: int = 0) 
                 continue
             conn.execute(
                 "INSERT INTO jobs(video_path,stage,status,created_at,updated_at) VALUES(?,?,?,?,?)",
-                (str(video), "extract", "pending", now(), time.time()))
+                (str(video), "scrape", "pending", now(), time.time()))
             queued += 1
     if queued:
         add_event(0, f"用户选择目录 {scope}：新入队 {queued} 部", "info")
@@ -567,17 +633,20 @@ def stats() -> dict:
             "SELECT status, COUNT(*) c FROM jobs GROUP BY status")}
         by_stage = {r["stage"]: r["c"] for r in conn.execute(
             "SELECT stage, COUNT(*) c FROM jobs WHERE status IN ('pending','running') GROUP BY stage")}
+        scrape_rounds = {r["scrape_round"]: r["c"] for r in conn.execute(
+            "SELECT scrape_round, COUNT(*) c FROM jobs "
+            "WHERE stage='scrape' AND status='pending' GROUP BY scrape_round")}
         row = conn.execute(
             "SELECT COALESCE(SUM(duration),0) d, COALESCE(SUM(asr_seconds),0) a "
             "FROM jobs WHERE duration>0 AND asr_seconds>0").fetchone()
         pending = conn.execute(
             "SELECT COUNT(*) c, COALESCE(SUM(duration),0) d FROM jobs "
-            "WHERE status='pending' AND stage IN ('extract','asr')").fetchone()
+            "WHERE status='pending' AND stage IN ('scrape','extract','asr')").fetchone()
         avg = conn.execute(
             "SELECT COALESCE(AVG(duration),0) a FROM jobs WHERE duration>0").fetchone()
         untimed = conn.execute(
-            "SELECT COUNT(*) c FROM jobs WHERE status='pending' AND stage IN ('extract','asr') "
-            "AND duration<=0").fetchone()["c"]
+            "SELECT COUNT(*) c FROM jobs WHERE status='pending' "
+            "AND stage IN ('scrape','extract','asr') AND duration<=0").fetchone()["c"]
         indexed = conn.execute("SELECT COUNT(*) c FROM media").fetchone()["c"]
     settings = load_settings()
 
@@ -595,6 +664,8 @@ def stats() -> dict:
         "pending": by_status.get("pending", 0),
         "indexed_videos": indexed,
         "by_stage": by_stage,
+        # 刮削轮次分布：第 1 轮还有多少、第 2 轮还有多少……给 UI 和 AI 看进度
+        "scrape_rounds": scrape_rounds,
         "paused": pause_event.is_set(),
         "pause_reason": pause_info["reason"],
         "blocked": blocked(),

@@ -193,6 +193,9 @@ class ScrapeResult:
     cues: list[Cue] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     tried: list[str] = field(default_factory=list)
+    # 这次没刮到，到底是「站上确实没有」还是「被限流/网络抽风」。
+    # 流水线靠它决定：前者可以安心去转写，后者要留到下一轮再刮。
+    blocking: str = ""
 
     def summary(self) -> str:
         if self.ok:
@@ -722,7 +725,9 @@ def scrape(video_name: str, settings: Any, duration: float = 0.0,
     hourly = int(getattr(settings, "scrape_hourly_limit", 40) or 0)
     ok, wait_seconds, why_not = GATE.check(interval, hourly)
     if not ok:
-        result.notes.append(f"{why_not}，先不刮，直接转写")
+        # 闸门到顶不是「站上没有」，是「本轮先别刮了」：标成阻塞，交给下一轮
+        result.blocking = why_not or "刮削闸门未开"
+        result.notes.append(f"{why_not}，本轮先不刮")
         return result
     if wait_seconds > 0:
         if not wait:
@@ -745,6 +750,8 @@ def scrape(video_name: str, settings: Any, duration: float = 0.0,
         except Exception as exc:                      # noqa: BLE001
             result.tried.append(
                 f"{PROVIDER_LABELS[name]}：搜索失败（{type(exc).__name__}: {exc}）")
+            # 连不上 / 超时 / 5xx：这是站方或网络的问题，不是「没有这部片」
+            result.blocking = f"{PROVIDER_LABELS[name]}：搜索失败"
             continue
         if not candidates:
             result.tried.append(f"{PROVIDER_LABELS[name]}：没搜到对得上的")
@@ -757,6 +764,8 @@ def scrape(video_name: str, settings: Any, duration: float = 0.0,
                 payload = provider.fetch(candidate)
             except Exception as exc:                   # noqa: BLE001
                 result.tried.append(f"{PROVIDER_LABELS[name]}：下载失败（{exc}）")
+                # 详情页 5xx / 连接被重置：候选是对的，只是这一趟没拿到
+                result.blocking = f"{PROVIDER_LABELS[name]}：下载失败"
                 continue
             if len(payload) > MAX_BYTES:
                 result.tried.append(f"{PROVIDER_LABELS[name]}：文件过大，跳过")

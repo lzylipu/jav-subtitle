@@ -331,6 +331,7 @@ pre.help{background:var(--field);border:1px solid var(--line);border-radius:16px
       </select>
       <select id="stageFilter">
         <option value="">全部阶段</option>
+        <option value="scrape">刮削</option>
         <option value="extract">抽音频</option>
         <option value="asr">转写</option>
         <option value="translate">翻译</option>
@@ -495,11 +496,19 @@ pre.help{background:var(--field);border:1px solid var(--line);border-radius:16px
             <input name="scrape_hourly_limit" type="number" min="0" max="500" required>
             <button type="button" class="ghost" id="scrapeTest">测试刮削</button>
           </span>
-          <small>超了先转写，一小时后恢复</small>
+          <small>超了留到下一轮，一小时后恢复</small>
+        </label>
+        <label>最多刮几轮
+          <input name="scrape_rounds" type="number" min="1" max="10" step="1" required>
+          <small>每轮全库刮一遍；轮数用完还空手才去转写</small>
+        </label>
+        <label>两轮之间隔多久（秒）
+          <input name="scrape_round_gap" type="number" min="0" max="86400" step="10" required>
+          <small>0 = 跑完一轮立刻开下一轮</small>
         </label>
         <div class="hint" id="scrapeOut"></div>
         <div class="scrapeFoot">
-          <div class="hint">先刮削：命中中文直接用；命中日文只翻译；都没命中才转写。</div>
+          <div class="hint">先刮削：命中中文直接用；命中日文只翻译；被限流或没刮到的留到下一轮，轮数用完才转写。</div>
           <div class="hint" id="scrapeList">正在读取状态…</div>
         </div>
       </fieldset>
@@ -624,7 +633,7 @@ function fmtDuration(sec) {
 
 const statusClass = s => ({running:'b-run', done:'b-done', skipped:'b-skip', failed:'b-fail', pending:'b-pend'}[s] || 'b-pend');
 const statusText = s => ({running:'处理中', done:'完成', skipped:'跳过', failed:'失败', pending:'待处理'}[s] || s);
-const stageText = s => ({extract:'抽音频', asr:'转写', translate:'翻译', done:'已完成', failed:'失败'}[s] || s);
+const stageText = s => ({scrape:'刮削', extract:'抽音频', asr:'转写', translate:'翻译', done:'已完成', failed:'失败'}[s] || s);
 
 async function refreshStats() {
   try {

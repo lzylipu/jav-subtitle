@@ -5,7 +5,7 @@ from pathlib import Path
 
 import env
 
-from app import pipeline
+from app import pipeline, scraping
 from app.config import Settings
 from app.db import connect, counter_add, load_settings, save_settings, today
 from app.subtitles import Cue, parse_srt, render_srt, target_paths
@@ -34,7 +34,7 @@ class StageTests(unittest.TestCase):
         self.video.write_bytes(b"fake")
         with connect() as conn:
             conn.execute(
-                "INSERT INTO jobs(id,video_path,stage,status,created_at) VALUES(1,?,'extract','pending','x')",
+                "INSERT INTO jobs(id,video_path,stage,status,created_at) VALUES(1,?,'scrape','pending','x')",
                 (str(self.video),))
 
     def tearDown(self):
@@ -108,6 +108,111 @@ class StageTests(unittest.TestCase):
             conn.execute("UPDATE jobs SET stage='asr',audio_path='/nope/x.wav' WHERE id=1")
         pipeline.handle_asr(self._job(), load_settings())
         self.assertEqual(self._job()["stage"], "extract")
+
+
+class ScrapeFirstTests(unittest.TestCase):
+    """先刮后转：刮削是独立的第一道阶段，刮不到要留到下一轮，轮数用完才转写。"""
+
+    def setUp(self):
+        env.reset()
+        self.tmp = Path(tempfile.mkdtemp())
+        self.saved = load_settings()
+        self.settings = Settings(media_root=str(self.tmp), min_file_age=0,
+                                 scrape_min_interval=0, scrape_hourly_limit=0,
+                                 scrape_rounds=2, scrape_round_gap=0)
+        save_settings(self.settings)
+        self.video = self.tmp / "ep1.mp4"
+        self.video.write_bytes(b"fake")
+        with connect() as conn:
+            conn.execute(
+                "INSERT INTO jobs(id,video_path,stage,status,created_at) VALUES(1,?,'scrape','pending','x')",
+                (str(self.video),))
+        self._orig = dict(scraping.PROVIDER_CLASSES)
+        self._orig_scrape = scraping.scrape
+        outer = self
+
+        class FakeCat:
+            needs_key = False
+
+            def __init__(self, settings):
+                pass
+
+            def available(self):
+                return True, ""
+
+            def search(self, query):
+                return []
+
+        scraping.PROVIDER_CLASSES.update({"subtitlecat": FakeCat})
+        scraping.GATE.reset()
+
+        def fake_scrape(name, settings, duration=0.0, wait=True):
+            return outer.result
+
+        scraping.scrape = fake_scrape
+
+    def tearDown(self):
+        scraping.PROVIDER_CLASSES.clear()
+        scraping.PROVIDER_CLASSES.update(self._orig)
+        scraping.scrape = self._orig_scrape
+        scraping.GATE.reset()
+        save_settings(self.saved)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _job(self):
+        with connect() as conn:
+            return dict(conn.execute("SELECT * FROM jobs WHERE id=1").fetchone())
+
+    def _srt_bytes(self, text: str) -> bytes:
+        return render_srt([Cue(i, "00:00:00,000", "00:00:01,000", text)
+                           for i in range(1, 12)]).encode()
+
+    def test_missing_subtitle_goes_to_next_round_not_to_asr(self):
+        self.result = scraping.ScrapeResult()
+        pipeline.handle_scrape(self._job(), load_settings())
+        job = self._job()
+        self.assertEqual(job["stage"], "scrape", "没刮到不能马上转写")
+        self.assertEqual(job["status"], "pending")
+        self.assertEqual(job["scrape_round"], 1)
+
+    def test_second_round_miss_finally_falls_back_to_extract(self):
+        self.result = scraping.ScrapeResult()
+        pipeline.handle_scrape(self._job(), load_settings())
+        pipeline.handle_scrape(self._job(), load_settings())
+        pipeline.handle_scrape(self._job(), load_settings())
+        job = self._job()
+        self.assertEqual(job["stage"], "extract", "轮数用完才抽音频")
+        self.assertEqual(job["scrape_round"], 1, "第二轮空手后 round 停在 1，不再排下一轮")
+
+    def test_blocked_round_is_not_counted_as_absent(self):
+        self.result = scraping.ScrapeResult(blocking="搜索失败")
+        pipeline.handle_scrape(self._job(), load_settings())
+        job = self._job()
+        self.assertEqual(job["stage"], "scrape")
+        self.assertEqual(job["scrape_blocked"], 1)
+        self.assertEqual(job["scrape_round"], 1)
+
+    def test_chinese_hit_finishes_without_touching_audio(self):
+        self.result = scraping.ScrapeResult(ok=True, provider="subtitlecat", language="zh",
+                                            source_name="ep1-zh",
+                                            cues=[Cue(i, "00:00:00,000", "00:00:01,000", "你好")
+                                                  for i in range(1, 12)])
+        pipeline.handle_scrape(self._job(), load_settings())
+        job = self._job()
+        self.assertEqual(job["status"], "done")
+        zh, _ = target_paths(self.video, "zh-CN")
+        self.assertTrue(zh.is_file())
+        self.assertEqual(job["audio_path"], "", "刮到字幕就不该抽音频")
+
+    def test_japanese_hit_skips_asr_and_goes_to_translate(self):
+        self.result = scraping.ScrapeResult(ok=True, provider="subtitlecat", language="ja",
+                                            source_name="ep1-ja",
+                                            cues=[Cue(i, "00:00:00,000", "00:00:01,000", "こんにちは")
+                                                  for i in range(1, 12)])
+        pipeline.handle_scrape(self._job(), load_settings())
+        job = self._job()
+        self.assertEqual(job["stage"], "translate")
+        self.assertEqual(job["status"], "pending")
 
 
 if __name__ == "__main__":

@@ -17,7 +17,7 @@ DATA_DIR = Path(os.getenv("DATA_DIR", "/data"))
 DB_PATH = Path(os.getenv("DB_PATH", str(DATA_DIR / "pipeline.db")))
 AUDIO_DIR = Path(os.getenv("AUDIO_DIR", str(DATA_DIR / "audio")))
 VIDEO_EXTENSIONS = (".mp4", ".mkv", ".avi", ".wmv", ".ts", ".m2ts", ".mov", ".rmvb")
-STAGES = ("extract", "asr", "translate")
+STAGES = ("scrape", "extract", "asr", "translate")
 # 只存库、界面上打码或只打的密钥字段
 SECRET_FIELDS = ("openai_api_key", "google_api_key", "deepl_api_key",
                  "subdl_api_key", "opensubtitles_api_key")
@@ -99,6 +99,11 @@ class Settings:
     scrape_min_interval: float = 20.0
     # 每小时最多刮削几部片，0 = 不限。防止一次入队 2000 部把站方惹毛。
     scrape_hourly_limit: int = 40
+    # 刮削轮数：第 1 轮全库刮一遍，没刮到的隔一轮再刮，最多这么多轮。
+    # 轮数用完还空手而归的，才认定「站上确实没有」，放它去抽音频转写。
+    scrape_rounds: int = 2
+    # 两轮刮削之间至少隔多久（秒）。0 = 跑完一轮立刻开下一轮。
+    scrape_round_gap: float = 600.0
     # 以下两个 key 只有 subdl / opensubtitles 用得上，那两家已停用，留着只为兼容老配置
     subdl_api_key: str = ""
     opensubtitles_api_key: str = ""
@@ -176,6 +181,8 @@ def settings_from_env() -> Settings:
         "SCRAPE_ENABLED": "scrape_enabled",
         "SCRAPE_PROVIDERS": "scrape_providers",
         "SCRAPE_PREFER": "scrape_prefer",
+        "SCRAPE_ROUNDS": "scrape_rounds",
+        "SCRAPE_ROUND_GAP": "scrape_round_gap",
         "SUBDL_API_KEY": "subdl_api_key",
         "OPENSUBTITLES_API_KEY": "opensubtitles_api_key",
         "WEB_PUBLIC_URL": "web_public_url",

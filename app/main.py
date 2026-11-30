@@ -473,6 +473,8 @@ class SettingsPatch(BaseModel):
     scrape_prefer: str | None = None
     scrape_min_interval: float | None = None
     scrape_hourly_limit: int | None = None
+    scrape_rounds: int | None = None
+    scrape_round_gap: float | None = None
     subdl_api_key: str | None = None
     opensubtitles_api_key: str | None = None
     schedule_enabled: bool | None = None
@@ -673,6 +675,23 @@ def retry_failed():
     return {"ok": True, "count": count}
 
 
+@app.post("/api/scrape/restart")
+def scrape_restart():
+    """把所有还没做完的任务放回刮削队列第 1 轮。
+
+    用途：改了刮削参数、或者站点恢复之后，想让整库重新按「先刮后转」跑一遍，
+    又不想动已经抽好的音频（audio_path 原样保留，转写时直接复用）。
+    """
+    with connect() as conn:
+        cur = conn.execute(
+            "UPDATE jobs SET stage='scrape',status='pending',attempts=0,next_attempt_at=0,"
+            "scrape_round=0,scrape_blocked=0,error='',message='重新排队刮削' "
+            "WHERE status IN ('pending','failed') AND stage!='translate'")
+        count = cur.rowcount
+    add_event(0, f"人工触发：{count} 部重新从刮削开始排队", "warn")
+    return {"ok": True, "count": count}
+
+
 @app.post("/api/jobs/{job_id}/priority")
 def bump(job_id: int, body: PriorityBody):
     with connect() as conn:
@@ -858,6 +877,8 @@ def scrape_status():
             "enabled": True,
             "interval": settings.scrape_min_interval,
             "hourly_limit": settings.scrape_hourly_limit,
+            "rounds": settings.scrape_rounds,
+            "round_gap": settings.scrape_round_gap,
             "gate": scraping.GATE.snapshot()}
 
 
@@ -899,6 +920,8 @@ AI_HELP = {
         {"method": "GET", "path": "/api/jobs/{id}/events", "desc": "单个任务日志"},
         {"method": "POST", "path": "/api/jobs/{id}/retry", "desc": "重试单个任务"},
         {"method": "POST", "path": "/api/jobs/retry-failed", "desc": "重试全部失败"},
+        {"method": "POST", "path": "/api/scrape/restart",
+         "desc": "未完成任务全部回到刮削队列第 1 轮（不动已抽好的音频）"},
         {"method": "POST", "path": "/api/jobs/{id}/priority", "body": {"delta": 10}, "desc": "调整优先级"},
         {"method": "GET", "path": "/api/library?path=", "desc": "按目录看有多少视频/已完成/未做"},
         {"method": "POST", "path": "/api/scan", "desc": "重新索引媒体目录"},
@@ -996,4 +1019,4 @@ def health():
             conn.execute("SELECT 1").fetchone()
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(503, f"数据库不可用: {exc}") from exc
-    return {"ok": True, "version": "3.10.3"}
+    return {"ok": True, "version": "3.11.0"}

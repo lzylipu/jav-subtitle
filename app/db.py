@@ -32,7 +32,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     video_path TEXT NOT NULL UNIQUE,
     priority INTEGER NOT NULL DEFAULT 0,
-    stage TEXT NOT NULL DEFAULT 'extract',
+    stage TEXT NOT NULL DEFAULT 'scrape',
     status TEXT NOT NULL DEFAULT 'pending',
     attempts INTEGER NOT NULL DEFAULT 0,
     next_attempt_at REAL NOT NULL DEFAULT 0,
@@ -46,6 +46,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     char_count INTEGER NOT NULL DEFAULT 0,
     cached_chars INTEGER NOT NULL DEFAULT 0,
     detected_language TEXT NOT NULL DEFAULT '',
+    scrape_round INTEGER NOT NULL DEFAULT 0,
+    scrape_blocked INTEGER NOT NULL DEFAULT 0,
     asr_seconds REAL NOT NULL DEFAULT 0,
     translate_seconds REAL NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
@@ -106,9 +108,31 @@ def connect() -> Iterator[sqlite3.Connection]:
         conn.close()
 
 
+# 老库补列：CREATE TABLE IF NOT EXISTS 不会给已存在的表加字段，
+# 所以升级时要把新列逐条补上（重复执行无害）。
+MIGRATIONS = (
+    ("jobs", "scrape_round", "INTEGER NOT NULL DEFAULT 0"),
+    ("jobs", "scrape_blocked", "INTEGER NOT NULL DEFAULT 0"),
+)
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    for table, column, decl in MIGRATIONS:
+        cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+        if column not in cols:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+    # 刮削是新的第一道阶段：老库里还没抽音频的 extract 任务要回到 scrape 重新排队，
+    # 否则升级后这批片子会跳过刮削直接去抽音频。已经抽好音频（audio_path 有值）
+    # 和已经在转写/翻译的任务保持原位，不白跑一趟。
+    conn.execute(
+        "UPDATE jobs SET stage='scrape', scrape_round=0, scrape_blocked=0 "
+        "WHERE stage='extract' AND status IN ('pending','failed') AND audio_path=''")
+
+
 def init_db() -> None:
     with connect() as conn:
         conn.executescript(SCHEMA)
+        _migrate(conn)
 
 
 # ---------------------------------------------------------------- settings
@@ -183,7 +207,7 @@ def update_job(job_id: int, **fields: Any) -> None:
         conn.execute(f"UPDATE jobs SET {keys} WHERE id=?", (*fields.values(), job_id))
 
 
-STAGE_LABELS = {"extract": "抽音频", "asr": "转写", "translate": "翻译"}
+STAGE_LABELS = {"scrape": "刮削", "extract": "抽音频", "asr": "转写", "translate": "翻译"}
 
 
 def stage_label(stage: str) -> str:
