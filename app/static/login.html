@@ -12,13 +12,25 @@
 *{box-sizing:border-box}
 body{
   margin:0;min-height:100vh;display:grid;place-items:center;padding:20px;
-  color:var(--ink);background:var(--stage);
+  color:var(--ink);background:transparent;
   font:15px/1.5 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Noto Sans SC",sans-serif;
 }
+html{background:var(--stage-underlay,#dfe7ef)}
 .stage{position:fixed;inset:0;z-index:-1;background:var(--glow)}
+/* ── 液态玻璃外壳（与主控制台同一套库/同一套材质）────────────────── */
+.liquid-stage{position:fixed;inset:0;z-index:0;overflow:hidden;pointer-events:none;background:#e7edf5}
+:root[data-theme="dark"] .liquid-stage{background:#05080e}
+/* 壁纸必须是 <img>：库按 root 里的图做折射采样，CSS 渐变/遮罩采样不到。
+   明暗两张图是**同一张壁纸烘焙好的**（浅色=白洗提亮，暗色=压暗偏冷），
+   不是 CSS filter —— 库只把 filter 画进采样，DOM 上那层半透明白罩它看不见，
+   结果就是"玻璃比背景更蓝"的割裂。所以色调直接烘进图里，换图=换主题。 */
+.stage-bg{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:-1}
+.glass-layer{position:absolute;left:0;top:0;width:0;height:0;pointer-events:none;z-index:1}
+.glass-layer>canvas{pointer-events:none}
+body{position:relative;z-index:2}
 .card{
-  width:100%;max-width:360px;background:var(--glass);border:1px solid var(--line);border-radius:22px;
-  padding:26px 24px 20px;backdrop-filter:blur(28px) saturate(160%);box-shadow:var(--shadow);position:relative;
+  width:100%;max-width:360px;background:transparent;border:0;border-radius:22px;
+  padding:26px 24px 20px;box-shadow:none;position:relative;
 }
 .brand{display:flex;gap:10px;align-items:center;margin:0 0 4px}
 .mark{width:44px;height:44px;border-radius:14px;display:block;flex:none;object-fit:cover;box-shadow:0 6px 18px -6px rgba(0,0,0,.32)}
@@ -27,9 +39,11 @@ h1{font-size:17px;margin:0;letter-spacing:.2px}
 .sub{color:var(--muted);font-size:12px;margin:8px 0 20px}
 .theme{position:absolute;top:16px;right:16px;width:32px;height:32px;border-radius:50%;padding:0;display:grid;place-items:center;border:1px solid var(--line);background:var(--fill);color:var(--ink);cursor:pointer}
 .theme svg{width:16px;height:16px;fill:currentColor}
-.theme .sun{display:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round}
-:root[data-theme="dark"] .theme .moon{display:none}
-:root[data-theme="dark"] .theme .sun{display:block}
+/* 图标显示"当前是什么"：浅色太阳、暗色月亮 */
+.theme .sun{display:block;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round}
+.theme .moon{display:none}
+:root[data-theme="dark"] .theme .sun{display:none}
+:root[data-theme="dark"] .theme .moon{display:block}
 .theme .sun circle{fill:currentColor;stroke:none}
 label{display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);margin-bottom:14px}
 input{
@@ -38,8 +52,11 @@ input{
 }
 input:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px rgba(66,153,225,.16)}
 button.submit{
-  width:100%;font:inherit;font-size:14px;font-weight:650;border:1px solid var(--accent);border-radius:12px;
-  background:var(--accent);color:#fff;padding:11px;cursor:pointer;margin-top:2px;
+  width:100%;font:inherit;font-size:14px;font-weight:650;border:1px solid rgba(255,255,255,.42);border-radius:12px;
+  /* 半透明：底下那颗 #buttonGlass 折射透镜要能透出来，实心色块会把玻璃盖死 */
+  background:linear-gradient(180deg,rgba(104,180,242,.42),rgba(40,116,188,.44));color:#fff;padding:11px;cursor:pointer;margin-top:2px;
+  box-shadow:0 8px 20px -10px rgba(20,70,120,.6),inset 0 1px 0 rgba(255,255,255,.55);
+  text-shadow:0 1px 3px rgba(8,32,60,.55);
 }
 button.submit:hover{filter:brightness(1.06)}
 button.submit:disabled{opacity:.6;cursor:default}
@@ -53,7 +70,11 @@ button.submit:disabled{opacity:.6;cursor:default}
 </style>
 </head>
 <body>
-<div class="stage"></div>
+<div id="glassRoot" class="liquid-stage">
+  <img class="stage-bg" src="/static/wallpaper-light.jpg" alt="" crossorigin="anonymous">
+  <div id="paneGlass1" class="glass-layer"></div>
+  <div id="buttonGlass" class="glass-layer"></div>
+</div>
 <form class="card" id="f" autocomplete="on">
   <button class="theme" type="button" id="themeBtn" title="明暗" aria-label="明暗">
     <svg class="moon" viewBox="0 0 24 24"><path d="M15 3a9 9 0 1 0 6 15 7 7 0 0 1-6-15z"/></svg>
@@ -72,7 +93,7 @@ button.submit:disabled{opacity:.6;cursor:default}
     <input name="password" id="p" type="password" required autocomplete="current-password">
   </label>
 
-  <button class="submit" id="go" type="submit">登 录</button>
+  <button class="submit" id="go" type="submit" data-glass-button>登 录</button>
   <p id="msg"></p>
 
   <div class="hint">
@@ -120,5 +141,6 @@ $('f').addEventListener('submit', async ev => {
   }
 });
 </script>
+<script type="module" src="/static/glass-init.js"></script>
 </body>
 </html>

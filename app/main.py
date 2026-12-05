@@ -407,14 +407,21 @@ def login_page():
 # logo / favicon 是静态图，不走鉴权也要能取（登录页要用），缓存一天
 _ICONS = {"logo.png": "logo.png", "favicon.png": "favicon.png",
           "apple-touch-icon.png": "apple-touch-icon.png"}
+# 液态玻璃外壳要用的两个前端资源 + 壁纸（登录页和后台都要取，同样不走鉴权）。
+# 白名单而不是整目录 StaticFiles：避免把 app/static 下任何东西都暴露出去。
+_ASSETS = {"wallpaper-light.jpg": 86400, "wallpaper-dark.jpg": 86400,
+           "liquidglass.js": 600, "glass-init.js": 60}
 
 
 @app.get("/static/{name}")
 def static_icon(name: str):
-    if name not in _ICONS:
-        raise HTTPException(404, "没有这个文件")
-    return FileResponse(STATIC_DIR / _ICONS[name],
-                        headers={"Cache-Control": "public, max-age=86400"})
+    if name in _ICONS:
+        return FileResponse(STATIC_DIR / _ICONS[name],
+                            headers={"Cache-Control": "public, max-age=86400"})
+    if name in _ASSETS:
+        return FileResponse(STATIC_DIR / name,
+                            headers={"Cache-Control": f"public, max-age={_ASSETS[name]}"})
+    raise HTTPException(404, "没有这个文件")
 
 
 @app.post("/api/login")
