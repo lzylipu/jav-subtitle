@@ -365,7 +365,7 @@ jav-subtitle/
 │   ├── subtitles.py    # SRT 解析/渲染/原子写
 │   ├── main.py         # HTTP 控制面（Cookie 会话 / Bearer / Basic 三套鉴权）
 │   └── static/index.html
-├── tests/              # 335 项单元测试
+├── tests/              # 340+ 项单元测试（pytest）
 ├── tools/bench.py      # 实机吞吐基准
 ├── compose.yaml        # 本地构建版（只含端口 + 路径）
 ├── compose.image.yaml  # 拉现成镜像版

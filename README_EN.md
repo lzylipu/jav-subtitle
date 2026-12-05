@@ -145,6 +145,37 @@ All three default to `1`.
 
 ---
 
+## 🌐 Translation channels (four options)
+
+Switch them on the settings page; **the next job picked up uses the new channel**, no container restart. A "test current channel" button sends a real Japanese sentence and prints either the translation or the **raw upstream response**, which beats guessing whether a key is valid.
+
+| Channel | Needs a key | Notes |
+|---|---|---|
+| **OpenAI-compatible** | base_url + model + key | LLM translation, best quality, billed by your own endpoint. The key is stored in the database only |
+| **Google Translate** | no | Hits `translate-pa.googleapis.com`; one batch of sentences in, one batch out, order preserved. Refreshes the public key from the Google front end when the built-in one expires |
+| **Bing Translate** | no | Hits `edge.microsoft.com`; arrays in, arrays out, reachable from mainland China |
+| **DeepL official API** | key | Free tier is 500k chars/month; a key ending in `:fx` automatically uses `api-free`, otherwise `api.deepl.com`. The endpoint can also be set by hand |
+
+Two implementation details, both learned the hard way:
+
+- **Keys are cleaned automatically** — pasting from a web page or a chat usually drags along leading/trailing spaces, quotes, even a `Bearer ` prefix. Sent as-is, the `Authorization` header is rejected upstream: "works in the chat client, 401 in the project". These characters are stripped on save.
+- **Translation memory is per channel** — switching channels never hits another engine's cache, so machine translations cannot contaminate the LLM's TM.
+
+To run completely free: pick **Bing** or **Google**, leave every key blank, and queue jobs.
+
+### 🛟 Fallback channel — switch automatically when the primary dies (v3.7)
+
+A single expired key used to stall an entire library on its first batch — a real incident. Now the settings page accepts a fallback list such as `google,bing` (default `openai,bing`, empty = disabled):
+
+- **Only "the whole library cannot run" errors trigger a switch**: auth failure (401/403), quota exhausted (456), nothing configured. Transient network errors, 429s and batch-size mismatches are still retried on the original channel — bouncing between two channels only makes it messier.
+- **Sticky once switched**: the dead channel is tried once, later batches go straight to the fallback.
+- **Announced once**: the job log gets a single line naming the dead channel and the replacement instead of a wall of retries.
+- **TM follows whichever channel actually did the work**, so a recovered primary never silently reuses machine translations.
+
+Recommended pairing: primary `deepl` (quality) + fallback `google,bing` (keyless, instant). An expired key then costs you translation style, not the whole queue — and the log says why.
+
+---
+
 ## 🚦 Rate limiting — how your key is protected
 
 Three stacked gates:
@@ -222,6 +253,28 @@ docker compose exec subtitle python tools/bench.py /media/some-movie.mp4
 ## 🧱 Stack
 
 Python 3.12 · FastAPI · SQLite (WAL, `BEGIN IMMEDIATE` atomic claim) · FFmpeg · faster-whisper (CTranslate2, fixed CPU + `int8`) · httpx · single-file frontend, no build step.
+
+## 📁 Project structure
+
+```text
+jav-subtitle/
+├── app/
+│   ├── config.py       # Parameter definitions (conservative defaults throughout)
+│   ├── db.py           # SQLite schema / atomic queue claim / TM / counters
+│   ├── pipeline.py     # Three-stage worker pool
+│   ├── ratelimit.py    # Fixed-interval dispatcher + global 429 cooldown
+│   ├── scanner.py      # Recursive indexing + folder-tree stats
+│   ├── asr.py          # ffmpeg audio extraction + faster-whisper
+│   ├── translation.py  # OpenAI-compatible translation + retries + batch splitting
+│   ├── subtitles.py    # SRT parse / render / atomic write
+│   ├── main.py         # HTTP control plane (Cookie session / Bearer / Basic auth)
+│   └── static/index.html
+├── tests/              # 340+ unit tests (pytest)
+├── tools/bench.py      # Real-machine throughput benchmark
+├── compose.yaml        # Local build variant (port + path only)
+├── compose.image.yaml  # Prebuilt image variant
+└── Dockerfile
+```
 
 ## ⚠️ Known limits
 
