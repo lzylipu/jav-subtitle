@@ -16,7 +16,9 @@
 """
 from pathlib import Path
 
-p = Path('~/workspace/projects/jav-subtitle/app/static/liquidglass.js')
+# 以脚本位置定位仓库根目录，任何机器上克隆下来都能直接跑
+# Resolve the repo root from this file so the script runs on any machine
+p = Path(__file__).resolve().parents[1] / 'app/static/liquidglass.js'
 s = p.read_text(encoding='utf-8')
 if 'hairline-patch' in s:
     raise SystemExit('已打过补丁，跳过')
