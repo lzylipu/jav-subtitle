@@ -126,7 +126,7 @@ class Settings:
     # AI 接入：token 由服务首次启动时随机生成，只存数据库
     api_token: str = ""
     api_token_readonly: bool = False
-    web_public_url: str = ""              # 例如 http://10.10.0.5:8000，供 AI 侧拼地址
+    web_public_url: str = ""              # 例如 http://192.168.1.10:8000，供 AI 侧拼地址
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "Settings":

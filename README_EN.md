@@ -27,6 +27,18 @@ An end-to-end pipeline that turns Japanese films/dramas on your NAS into Simplif
 
 ---
 
+## 🎨 Interface
+
+The web UI is wrapped in a **liquid-glass shell** (WebGL refraction, `app/static/liquidglass.js`, vendored, MIT):
+
+- The sidebar `aside`, each `.pane`, the stats bar, the active nav item and the login button are each attached to a GL layer positioned from their measured DOM rect
+- Light and dark themes carry their own glass parameters (refraction, brightness, saturation) and follow the system theme
+- Wallpapers are procedurally generated (light and dark) and tone-mapped to compress dynamic range so the lens does not blow out
+- On phones the stats lens is dropped and the sidebar narrows; the content layout is unchanged
+- The glass is only a shell — **all data and actions still go through the original tables and forms**, and the app works with WebGL disabled
+
+---
+
 ## 🚀 Deployment: change only the port and the path
 
 You edit **two lines** — the port and your video folder. Everything else (login password, database, model folder, translation endpoint, concurrency, rate limiting) is **created automatically on first run** and then configured in the Web UI.
@@ -163,11 +175,11 @@ The *AI 接入* page exposes a control surface:
 - Mark it *read-only* to allow queries but forbid pause/retry/enqueue
 
 ```bash
-curl -H "Authorization: Bearer hs_xxx" http://10.10.0.5:8000/api/ai/overview
-curl -H "Authorization: Bearer hs_xxx" http://10.10.0.5:8000/api/ai/help
-curl -H "Authorization: Bearer hs_xxx" "http://10.10.0.5:8000/api/logs?limit=100"
+curl -H "Authorization: Bearer hs_xxx" http://192.168.1.10:8000/api/ai/overview
+curl -H "Authorization: Bearer hs_xxx" http://192.168.1.10:8000/api/ai/help
+curl -H "Authorization: Bearer hs_xxx" "http://192.168.1.10:8000/api/logs?limit=100"
 curl -X POST -H "Authorization: Bearer hs_xxx" -H "Content-Type: application/json" \
-     -d '{"reason":"disk almost full"}' http://10.10.0.5:8000/api/queue/pause
+     -d '{"reason":"disk almost full"}' http://192.168.1.10:8000/api/queue/pause
 ```
 
 ---

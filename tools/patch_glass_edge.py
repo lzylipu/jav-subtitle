@@ -16,7 +16,7 @@
 """
 from pathlib import Path
 
-p = Path('/home/agent/.hermes/workspace/projects/jav-subtitle/app/static/liquidglass.js')
+p = Path('~/workspace/projects/jav-subtitle/app/static/liquidglass.js')
 s = p.read_text(encoding='utf-8')
 if 'hairline-patch' in s:
     raise SystemExit('已打过补丁，跳过')

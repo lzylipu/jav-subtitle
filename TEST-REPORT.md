@@ -1,6 +1,6 @@
 # 测试报告 — NAS 日文字幕流水线 v3
 
-测试机：`10.10.0.8`（hostname `ceshi`），Debian 12 LXC，**2 vCPU / 3GB RAM**，
+测试机：`192.168.1.10`（hostname `test-node`），Debian 12 LXC，**2 vCPU / 3GB RAM**，
 Docker 20.10.24，`docker-compose` 1.29.2。
 
 所有数据都是真跑出来的，命令与输出可复现。

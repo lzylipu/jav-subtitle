@@ -29,6 +29,18 @@
 
 ---
 
+## 🎨 界面 / Interface
+
+网页是一层**液态玻璃外壳**（WebGL 折射，`app/static/liquidglass.js`，随仓库分发、MIT）：
+
+- 侧栏 `aside`、主区各 `.pane`、统计条、导航选中项、登录按钮逐块挂到 GL 图层上，按 DOM 实测矩形定位
+- 明暗主题各一套玻璃参数（折射强度 / 亮度 / 饱和度），跟随系统主题切换
+- 壁纸是程序化生成的浅 / 暗两张，经过 tone map 压缩动态范围，避免玻璃采样后过曝
+- 手机上隐藏统计条透镜、收窄侧栏，正文排版不变
+- 玻璃只是外壳：**所有数据与操作仍然走原表格与表单**，关掉 WebGL 也不影响功能
+
+---
+
 ## 🚀 部署：只改端口和路径
 
 整个部署只需要改**两行**——端口和影片目录。其余（登录口令、数据库、模型目录、翻译接口、并发、限流）全部**首次运行自动创建**，之后在 Web UI 里配。
@@ -252,18 +264,18 @@ docker compose logs subtitle | grep -A6 首次启动
 
 ```bash
 # 一屏快照：计数 + 运行中 + 失败 + 最近日志 + 限流状态
-curl -H "Authorization: Bearer hs_xxx" http://10.10.0.5:8000/api/ai/overview
+curl -H "Authorization: Bearer hs_xxx" http://192.168.1.10:8000/api/ai/overview
 
 # 完整接口清单
-curl -H "Authorization: Bearer hs_xxx" http://10.10.0.5:8000/api/ai/help
+curl -H "Authorization: Bearer hs_xxx" http://192.168.1.10:8000/api/ai/help
 
 # 全局日志
-curl -H "Authorization: Bearer hs_xxx" "http://10.10.0.5:8000/api/logs?limit=100"
+curl -H "Authorization: Bearer hs_xxx" "http://192.168.1.10:8000/api/logs?limit=100"
 
 # 暂停队列
 curl -X POST -H "Authorization: Bearer hs_xxx" \
      -H "Content-Type: application/json" \
-     -d '{"reason":"磁盘要满了"}' http://10.10.0.5:8000/api/queue/pause
+     -d '{"reason":"磁盘要满了"}' http://192.168.1.10:8000/api/queue/pause
 ```
 
 主要接口：

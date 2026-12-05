@@ -95,7 +95,7 @@ python tools/subtitle_compare.py 参考.srt 转写.srt --json report.json
 
 ## 5. 真实机对照（2026-11-16 ~ 11-17，5 部片子）
 
-测试机 `10.10.0.8`（Debian 12 LXC，2 vCPU / 3GB），`/mnt` 下五部片子，
+测试机 `192.168.1.10`（Debian 12 LXC，2 vCPU / 3GB），`/mnt` 下五部片子，
 用 `lzylipu/jav-subtitle:v3.10.1` 镜像转写，与宿主机上已有的日文字幕逐条对比：
 
 | 番号 | 片长 | 参考条数 | 转写条数 | 参考占用率 | 转写占用率 | 起点偏差中位 | ±1s 命中率 |

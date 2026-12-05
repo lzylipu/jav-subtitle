@@ -16,7 +16,7 @@
 | FWAY-025 | 103.9 | 382 | 103.9 | 0.165 | 2.00 | 7.34 | 7.92 | 0 | 3.50 | 4 | 62 / 84 |
 
 - 模型统一 `medium` + `int8`，`beam=1`，`batch=1`，词级时间戳，无任何现成 `.srt` 复用。
-- IPZZ-763 / ABF-349 / FWAY-025 在测试机 `10.10.0.8`（N100，2 vCPU，5GB）跑完；
+- IPZZ-763 / ABF-349 / FWAY-025 在测试机 `192.168.1.10`（N100，2 vCPU，5GB）跑完；
   该机 medium 单部整片需要 1.3～8.5 小时（4 档 VAD 会重复整片推理）。
 - IPZZ-323 / EBOD-769 的 4 档 VAD 在 2 vCPU 上超过 6 小时仍未收敛，改在 8 线程
   Xeon E3-1231 v3 / 16GB 上跑**单档 VAD（threshold 0.05）**整片；仍是 medium、整片、无缓存，
@@ -122,7 +122,7 @@ medium 把它收回 349 条、最长 8 秒、0 条虚挂。其余四部 medium �
 - GitHub Actions：https://github.com/lzylipu/jav-subtitle/actions/runs/44422628992
   （`test` success，`build` success）
 - 新镜像：`lzylipu/jav-subtitle:latest`，版本 `3.10.3`（`build-and-push` job 成功）
-- 测试机 `10.10.0.8`：`docker pull` 成功；为不改动线上容器，另起验证容器
+- 测试机 `192.168.1.10`：`docker pull` 成功；为不改动线上容器，另起验证容器
   `jav-subtitle-verify`（端口 18131，挂载只读模型缓存与 `/mnt`）。
   `/api/health` 返回 `{"ok":true,"version":"3.10.3"}`。
 - 复验样本：`IPZZ-323` 第 240～360 秒，medium / int8 / 2 线程 / 无缓存。

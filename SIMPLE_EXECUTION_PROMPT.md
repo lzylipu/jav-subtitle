@@ -10,7 +10,7 @@
 你是一个执行型编码助手。请直接完成下面这项修改，不要先写长篇方案，不要扩大需求，不要做与需求无关的优化。
 
 【项目位置】
-/home/agent/.hermes/workspace/jav-subtitle
+~/workspace/jav-subtitle
 
 【本次需求】
 （在这里写清楚要改什么；最好给出文件、元素或现有代码片段。）
@@ -38,7 +38,7 @@
 你是一个执行型编码助手。请直接完成下面这项修改，不要先写长篇方案，不要扩大需求。
 
 【项目位置】
-/home/agent/.hermes/workspace/jav-subtitle
+~/workspace/jav-subtitle
 
 【本次需求】
 把设置页的 DeepL API key 输入框改为明文显示，方便用户核对并自行配置 key。

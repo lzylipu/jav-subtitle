@@ -27,7 +27,7 @@
       "line_cols_max": 82,
       "sha256": "7e2f70d4b15ea568f7b0a75df97c416b4f824ef36862a3b1a6a5b9c5b7554c27",
       "bytes": 29797,
-      "host": "test-10.10.0.8",
+      "host": "test-host",
       "vad": "ladder",
       "runtime_s": null
     },
@@ -69,7 +69,7 @@
       "line_cols_max": 84,
       "sha256": "a618bbfe8cb3b8d7f7bf24d73d655b00c7d0b5adfeed216cbd1a95f323ab4ebb",
       "bytes": 24784,
-      "host": "test-10.10.0.8",
+      "host": "test-host",
       "vad": "ladder",
       "runtime_s": 4706.2
     },
@@ -111,7 +111,7 @@
       "line_cols_max": 84,
       "sha256": "15337e06dc6ed76e4479135194c299050aa598851287506884ec04fbe29b18f7",
       "bytes": 21790,
-      "host": "test-10.10.0.8",
+      "host": "test-host",
       "vad": "ladder",
       "runtime_s": 17226.3
     }
