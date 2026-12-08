@@ -7,8 +7,8 @@
 <link rel="icon" type="image/png" href="/static/favicon.png">
 <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
 <style>
-:root{color-scheme:light;--ink:#1d1d1f;--muted:rgba(60,60,67,.65);--line:rgba(255,255,255,.55);--accent:#4299e1;--glass:rgba(255,255,255,.46);--fill:rgba(255,255,255,.34);--field:rgba(255,255,255,.62);--stage:#edf2f7;--glow:linear-gradient(140deg,#a0aec0 0%,#cbd5e0 45%,#edf2f7 100%);--shadow:0 24px 64px -16px rgba(0,0,0,.28)}
-:root[data-theme="dark"]{color-scheme:dark;--ink:#f5f5f7;--muted:rgba(235,235,245,.62);--line:rgba(255,255,255,.12);--glass:rgba(18,22,28,.55);--fill:rgba(255,255,255,.06);--field:rgba(0,0,0,.28);--stage:#0b1220;--glow:linear-gradient(140deg,#1a365d 0%,#2a4365 45%,#1a202c 100%);--shadow:0 24px 64px -16px rgba(0,0,0,.6)}
+:root{color-scheme:light;--ink:#111827;--muted:#4b5563;--line:rgba(255,255,255,.55);--accent:#4299e1;--glass:rgba(255,255,255,.46);--fill:rgba(255,255,255,.34);--field:rgba(255,255,255,.82);--stage:#edf2f7;--glow:linear-gradient(140deg,#a0aec0 0%,#cbd5e0 45%,#edf2f7 100%);--shadow:0 24px 64px -16px rgba(0,0,0,.28)}
+:root[data-theme="dark"]{color-scheme:dark;--ink:#f8fafc;--muted:#cbd5e1;--line:rgba(255,255,255,.12);--glass:rgba(18,22,28,.55);--fill:rgba(255,255,255,.06);--field:rgba(15,23,42,.82);--stage:#0b1220;--glow:linear-gradient(140deg,#1a365d 0%,#2a4365 45%,#1a202c 100%);--shadow:0 24px 64px -16px rgba(0,0,0,.6)}
 *{box-sizing:border-box}
 body{
   margin:0;min-height:100vh;display:grid;place-items:center;padding:20px;
@@ -36,7 +36,7 @@ body{position:relative;z-index:2}
 .mark{width:44px;height:44px;border-radius:14px;display:block;flex:none;object-fit:cover;box-shadow:0 6px 18px -6px rgba(0,0,0,.32)}
 .brand>div{flex:1;min-width:0}
 h1{font-size:17px;margin:0;letter-spacing:.2px}
-.sub{color:var(--muted);font-size:12px;margin:8px 0 20px}
+.sub{color:var(--muted);font-size:12px;margin:8px 0 20px;font-weight:550}
 .theme{position:absolute;top:16px;right:16px;width:32px;height:32px;border-radius:50%;padding:0;display:grid;place-items:center;border:1px solid var(--line);background:var(--fill);color:var(--ink);cursor:pointer}
 .theme svg{width:16px;height:16px;fill:currentColor}
 /* 图标显示"当前是什么"：浅色太阳、暗色月亮 */
@@ -45,11 +45,12 @@ h1{font-size:17px;margin:0;letter-spacing:.2px}
 :root[data-theme="dark"] .theme .sun{display:none}
 :root[data-theme="dark"] .theme .moon{display:block}
 .theme .sun circle{fill:currentColor;stroke:none}
-label{display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);margin-bottom:14px}
+label{display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--muted);font-weight:600;margin-bottom:14px}
 input{
   display:block;width:100%;font:inherit;font-size:14px;border:1px solid var(--line);border-radius:12px;
-  padding:10px 11px;background:var(--field);color:var(--ink);
+  padding:10px 11px;background:var(--field);color:var(--ink);font-weight:500;
 }
+input::placeholder{color:var(--muted);opacity:1}
 input:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px rgba(66,153,225,.16)}
 button.submit{
   width:100%;font:inherit;font-size:14px;font-weight:650;border:1px solid rgba(255,255,255,.42);border-radius:12px;
@@ -64,9 +65,9 @@ button.submit:disabled{opacity:.6;cursor:default}
 :root[data-theme="dark"] #msg{color:#ff6961}
 .hint{
   margin-top:16px;padding-top:14px;border-top:1px solid var(--line);
-  font-size:11.5px;line-height:1.7;color:var(--muted);
+  font-size:11.5px;line-height:1.7;color:var(--muted);font-weight:500;
 }
-.hint code{background:var(--field);border:1px solid var(--line);border-radius:6px;padding:1px 5px;font-size:11px}
+.hint code{background:var(--field);border:1px solid var(--line);border-radius:6px;padding:1px 5px;font-size:11px;color:var(--ink)}
 </style>
 </head>
 <body>

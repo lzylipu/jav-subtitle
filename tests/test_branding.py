@@ -63,6 +63,16 @@ class BrandingTests(unittest.TestCase):
         # 老的 data:image/svg 占位图标不该再出现
         self.assertNotIn("data:image/svg+xml", r.text)
 
+    def test_login_page_uses_high_contrast_text_colors(self):
+        """登录页文字必须清晰：正文、次要文字和输入框不能使用过浅的半透明颜色。"""
+        html = self.client.get("/login").text
+        self.assertIn("--ink:#111827", html)
+        self.assertIn("--muted:#4b5563", html)
+        self.assertIn("--muted:#cbd5e1", html)
+        self.assertIn("font-weight:600", html)
+        self.assertNotIn("--muted:rgba(", html)
+        self.assertNotIn("--field:rgba(255,255,255,.62)", html)
+
     def test_index_page_uses_logo_and_favicon(self):
         r = self._login().get("/")
         self.assertEqual(r.status_code, 200)
