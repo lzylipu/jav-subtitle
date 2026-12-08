@@ -233,6 +233,44 @@ class OrderTests(unittest.TestCase):
         self.assertFalse(result.ok)
         self.assertNotIn("未启用刮削", result.notes)
 
+    def test_entry_without_zh_or_ja_is_not_blocking(self):
+        """详情页明确没有中/日文字幕是正常未命中，不能标成阻塞并无限重试。"""
+        class MissingLanguageCat(scraping.Provider):
+            name = "subtitlecat"
+
+            def search(self, query):
+                return [scraping.Candidate("subtitlecat", "PPPD-424", "", "u", score=1.0)]
+
+            def fetch(self, candidate):
+                raise scraping.NoUsableSubtitle("这一条没有中/日文字幕")
+
+        original = dict(scraping.PROVIDER_CLASSES)
+        scraping.PROVIDER_CLASSES.update({"subtitlecat": MissingLanguageCat})
+        try:
+            settings = type("S", (), {"scrape_providers": "subtitlecat",
+                                      "scrape_prefer": "zh"})()
+            result = scraping.scrape("PPPD-424.mp4", settings)
+        finally:
+            scraping.PROVIDER_CLASSES.update(original)
+        self.assertFalse(result.ok)
+        self.assertFalse(result.blocking)
+        self.assertTrue(result.attempted)
+
+    def test_hourly_gate_block_does_not_count_as_attempt(self):
+        settings = type("S", (), {"scrape_providers": "subtitlecat",
+                                  "scrape_prefer": "zh",
+                                  "scrape_min_interval": 0,
+                                  "scrape_hourly_limit": 1})()
+        scraping.GATE.reset()
+        try:
+            first = scraping.scrape("PPPD-424.mp4", settings, wait=False)
+            second = scraping.scrape("PPPD-425.mp4", settings, wait=False)
+        finally:
+            scraping.GATE.reset()
+        self.assertTrue(first.attempted)
+        self.assertFalse(second.attempted)
+        self.assertTrue(second.blocking)
+
 
 class DecodeTests(unittest.TestCase):
     def test_shift_jis_decoded(self):

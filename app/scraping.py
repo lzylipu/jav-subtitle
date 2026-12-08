@@ -196,6 +196,8 @@ class ScrapeResult:
     # 这次没刮到，到底是「站上确实没有」还是「被限流/网络抽风」。
     # 流水线靠它决定：前者可以安心去转写，后者要留到下一轮再刮。
     blocking: str = ""
+    # 是否真的向字幕站发起了请求。命中每小时限额时没有请求，不能算一次刮削。
+    attempted: bool = False
 
     def summary(self) -> str:
         if self.ok:
@@ -400,6 +402,13 @@ class Provider:
             return client.post(url, **kwargs)
 
 
+class NoUsableSubtitle(RuntimeError):
+    """站点存在对应条目，但详情页明确没有可用的中/日文字幕。
+
+    这是确定性的“未命中”，不是网络故障；应计入刮削轮次，而不是无限重试。
+    """
+
+
 class SubtitleCat(Provider):
     """SubtitleCat：免注册，聚合各家字幕，并且自带几十种语言的机器翻译版。
 
@@ -459,7 +468,7 @@ class SubtitleCat(Provider):
             raise RuntimeError(f"SubtitleCat 详情页返回 {detail.status_code}")
         code, link = self._pick_language(detail.text)
         if not link:
-            raise RuntimeError("这一条没有中/日文字幕")
+            raise NoUsableSubtitle("这一条没有中/日文字幕")
         payload = self.get(link, headers={**self.headers(), "Referer": candidate.url})
         if payload.status_code != 200:
             raise RuntimeError(f"SubtitleCat 下载返回 {payload.status_code}")
@@ -740,6 +749,7 @@ def scrape(video_name: str, settings: Any, duration: float = 0.0,
 
     for name in order:
         GATE.mark()
+        result.attempted = True
         provider = PROVIDER_CLASSES[name](settings)
         ok, why = provider.available()
         if not ok:
@@ -762,6 +772,11 @@ def scrape(video_name: str, settings: Any, duration: float = 0.0,
         for candidate in candidates[:3]:               # 最多试三个，别在一棵树上吊死
             try:
                 payload = provider.fetch(candidate)
+            except NoUsableSubtitle as exc:
+                # 详情页明确没有中/日文字幕：这是“站上没有”，不是网络故障。
+                # 不能把它当阻塞，否则任务会永远留在刮削阶段反复重试。
+                result.tried.append(f"{PROVIDER_LABELS[name]}：下载失败（{exc}）")
+                continue
             except Exception as exc:                   # noqa: BLE001
                 result.tried.append(f"{PROVIDER_LABELS[name]}：下载失败（{exc}）")
                 # 详情页 5xx / 连接被重置：候选是对的，只是这一趟没拿到

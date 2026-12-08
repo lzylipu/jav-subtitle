@@ -185,12 +185,31 @@ class ScrapeFirstTests(unittest.TestCase):
         self.assertEqual(job["scrape_round"], 1, "第二轮空手后 round 停在 1，不再排下一轮")
 
     def test_blocked_round_is_not_counted_as_absent(self):
-        self.result = scraping.ScrapeResult(blocking="搜索失败")
+        self.result = scraping.ScrapeResult(blocking="搜索失败", attempted=True)
         pipeline.handle_scrape(self._job(), load_settings())
         job = self._job()
         self.assertEqual(job["stage"], "scrape")
         self.assertEqual(job["scrape_blocked"], 1)
         self.assertEqual(job["scrape_round"], 1)
+
+    def test_rate_limit_block_does_not_consume_scrape_round(self):
+        """每小时限额挡住时没有请求站点，不能消耗该视频的两次机会。"""
+        self.result = scraping.ScrapeResult(blocking="达到每小时上限", attempted=False)
+        pipeline.handle_scrape(self._job(), load_settings())
+        job = self._job()
+        self.assertEqual(job["stage"], "scrape")
+        self.assertEqual(job["scrape_round"], 0)
+        self.assertEqual(job["scrape_blocked"], 1)
+
+    def test_temporary_failure_is_bounded_and_falls_back_to_extract(self):
+        """网络故障也不能无限重试；用完配置的刮削次数后必须进入 ASR。"""
+        self.result = scraping.ScrapeResult(blocking="搜索失败", attempted=True)
+        pipeline.handle_scrape(self._job(), load_settings())
+        self.assertEqual(self._job()["stage"], "scrape")
+        pipeline.handle_scrape(self._job(), load_settings())
+        job = self._job()
+        self.assertEqual(job["stage"], "extract")
+        self.assertEqual(job["status"], "pending")
 
     def test_chinese_hit_finishes_without_touching_audio(self):
         self.result = scraping.ScrapeResult(ok=True, provider="subtitlecat", language="zh",

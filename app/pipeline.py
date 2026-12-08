@@ -156,7 +156,13 @@ def handle_scrape(job: dict, settings: Settings) -> None:
         result = scraping.scrape(video.name, settings, duration)
     except Exception as exc:                      # noqa: BLE001 - 刮削坏了不能拖垮整条流水线
         add_event(job["id"], f"刮削出错，留到下一轮：{type(exc).__name__}: {exc}", "warn")
-        _defer_scrape(job, settings, round_no, f"刮削出错：{type(exc).__name__}")
+        rounds = max(1, int(getattr(settings, "scrape_rounds", 2) or 1))
+        if round_no + 1 < rounds:
+            _defer_scrape(job, settings, round_no, f"刮削出错：{type(exc).__name__}",
+                          consume_round=True)
+            return
+        add_event(job["id"], f"刮削连续出错 {rounds} 轮，转去抽音频转写", "info")
+        advance(job["id"], "extract", 10, "字幕站刮削出错，开始抽音频")
         return
 
     for line in result.tried:
@@ -166,17 +172,30 @@ def handle_scrape(job: dict, settings: Settings) -> None:
         if _write_scraped(job, settings, video, target, japanese, result):
             return
 
-    # 没刮到：先分清「站上真没有」还是「被挡了这一趟」
+    # 没刮到：先分清「站上没有」「临时故障」以及「这一趟是否真的请求过站点」。
+    rounds = max(1, int(getattr(settings, "scrape_rounds", 2) or 1))
     if result.blocking:
-        add_event(job["id"], f"本轮刮削被挡（{result.blocking}），留到下一轮再刮", "warn")
-        _defer_scrape(job, settings, round_no, result.blocking)
+        # 每小时闸门挡住时没有发请求，不能消耗一次刮削机会，只是延后再取。
+        if not result.attempted:
+            add_event(job["id"], f"本轮刮削被挡（{result.blocking}），稍后再取", "warn")
+            _defer_scrape(job, settings, round_no, result.blocking, consume_round=False)
+            return
+        # 网络故障等临时问题也不能无限循环：它同样消耗本视频的刮削机会。
+        # 达到配置次数后直接转 ASR，保证任务始终有确定出口。
+        if round_no + 1 < rounds:
+            add_event(job["id"],
+                      f"本轮刮削被挡（{result.blocking}），留到下一轮再刮", "warn")
+            _defer_scrape(job, settings, round_no, result.blocking, consume_round=True)
+            return
+        add_event(job["id"],
+                  f"刮了 {rounds} 轮仍被挡（{result.blocking}），不再等待，转去抽音频转写", "info")
+        advance(job["id"], "extract", 10, "字幕站暂时不可用，开始抽音频")
         return
 
-    rounds = max(1, int(getattr(settings, "scrape_rounds", 2) or 1))
     if round_no + 1 < rounds:
         add_event(job["id"],
                   f"第 {round_no + 1} 轮没刮到，隔一会儿再刮一轮（共 {rounds} 轮）", "info")
-        _defer_scrape(job, settings, round_no, "本轮没刮到")
+        _defer_scrape(job, settings, round_no, "本轮没刮到", consume_round=True)
         return
 
     add_event(job["id"],
@@ -184,22 +203,25 @@ def handle_scrape(job: dict, settings: Settings) -> None:
     advance(job["id"], "extract", 10, "字幕站没有，开始抽音频")
 
 
-def _defer_scrape(job: dict, settings: Settings, round_no: int, why: str) -> None:
-    """把任务放回刮削队列的下一轮，等间隔到了再刮。"""
+def _defer_scrape(job: dict, settings: Settings, round_no: int, why: str,
+                  consume_round: bool = True) -> None:
+    """把任务放回刮削队列；只有真正请求过站点才消耗一轮刮削机会。"""
     gap = max(0.0, float(getattr(settings, "scrape_round_gap", 600.0) or 0))
+    next_round = round_no + 1 if consume_round else round_no
+    next_message = f"{why}，第 {next_round + 1} 轮再刮" if consume_round else f"{why}，稍后再刮"
     update_job(
         job["id"],
         stage="scrape",
         status="pending",
         progress=5,
         attempts=0,
-        scrape_round=round_no + 1,
+        scrape_round=next_round,
         scrape_blocked=1 if why else 0,
-        message=f"{why}，第 {round_no + 2} 轮再刮",
+        message=next_message,
         next_attempt_at=datetime.now(timezone.utc).timestamp() + gap,
     )
     add_event(job["id"],
-              f"进入「{stage_label('scrape')}」阶段：{why}，第 {round_no + 2} 轮再刮"
+              f"进入「{stage_label('scrape')}」阶段：{next_message}"
               + (f"（{gap / 60:.0f} 分钟后再刮）" if gap else ""),
               "info")
 
