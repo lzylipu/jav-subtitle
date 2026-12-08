@@ -21,6 +21,8 @@ STAGES = ("scrape", "extract", "asr", "translate")
 # 只存库、界面上打码或只打的密钥字段
 SECRET_FIELDS = ("openai_api_key", "google_api_key", "deepl_api_key",
                  "subdl_api_key", "opensubtitles_api_key")
+# 落库时要加密的字段：密钥 + AI 接入令牌（令牌等于一把钥匙，明文存同样危险）
+ENCRYPTED_FIELDS = SECRET_FIELDS + ("api_token",)
 
 
 @dataclass
@@ -49,10 +51,11 @@ class Settings:
     # 时间轴粒度毁掉，不适合做字幕。开批推理时词级时间戳不可用，等于放弃对齐。
     asr_batch_size: int = 1
 
-    # 并行度：三个阶段各自排队、互不阻塞。默认全部 1——先把队列跑顺，再谈提速。
-    extract_workers: int = 1
-    asr_workers: int = 1
-    translate_workers: int = 1
+    # 并行度：三个阶段各自排队、互不阻塞。默认各 2 路——这是 8 核机器的折中值，
+    # 内存小的机器（<8G）自己往下调，设置页会按可用内存给建议。
+    extract_workers: int = 2
+    asr_workers: int = 2
+    translate_workers: int = 2
 
     # 翻译
     # 渠道：deepl / openai / google / bing。google、bing 免密钥。
@@ -99,6 +102,9 @@ class Settings:
     scrape_min_interval: float = 20.0
     # 每小时最多刮削几部片，0 = 不限。防止一次入队 2000 部把站方惹毛。
     scrape_hourly_limit: int = 40
+    # 同时刮几部。字幕站限流靠 scrape_min_interval + scrape_hourly_limit 兜底，
+    # 这两个闸门对所有 worker 共用，所以开 2 路不会突破限速。
+    scrape_workers: int = 2
     # 刮削轮数：第 1 轮全库刮一遍，没刮到的隔一轮再刮，最多这么多轮。
     # 轮数用完还空手而归的，才认定「站上确实没有」，放它去抽音频转写。
     scrape_rounds: int = 2
@@ -183,6 +189,7 @@ def settings_from_env() -> Settings:
         "SCRAPE_PREFER": "scrape_prefer",
         "SCRAPE_ROUNDS": "scrape_rounds",
         "SCRAPE_ROUND_GAP": "scrape_round_gap",
+        "SCRAPE_WORKERS": "scrape_workers",
         "SUBDL_API_KEY": "subdl_api_key",
         "OPENSUBTITLES_API_KEY": "opensubtitles_api_key",
         "WEB_PUBLIC_URL": "web_public_url",

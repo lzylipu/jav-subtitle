@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from .config import VIDEO_EXTENSIONS
-from .db import connect, now
+from .db import connect, media_missing, media_restore, now
 
 SKIP_DIRS = {".git", "@eaDir", "#recycle", ".Trash", "$RECYCLE.BIN", ".stfolder",
              "__pycache__", "node_modules", ".DS_Store"}
@@ -32,26 +32,36 @@ def scan_media(root: str) -> dict[str, int]:
     if not root_path.is_dir():
         raise FileNotFoundError(f"媒体目录不存在: {root_path}")
     discovered = updated = 0
+    seen: set[str] = set()
+    revived: set[str] = set()
     with connect() as conn:
+        prefix = str(root_path).rstrip(os.sep) + os.sep
+        for row in conn.execute(
+                "SELECT path FROM media WHERE (path=? OR path LIKE ?) AND status='missing'",
+                (str(root_path), prefix + "%")).fetchall():
+            revived.add(row["path"])
         for video in iter_videos(root_path):
             try:
                 stat = video.stat()
             except OSError:
                 continue
             path = str(video)
+            seen.add(path)
             row = conn.execute("SELECT size,mtime FROM media WHERE path=?", (path,)).fetchone()
             stamp = now()
             if row:
                 if row["size"] != stat.st_size or row["mtime"] != stat.st_mtime:
                     conn.execute(
-                        "UPDATE media SET size=?,mtime=?,updated_at=?,stable_scans=0 WHERE path=?",
+                        "UPDATE media SET size=?,mtime=?,updated_at=?,stable_scans=0,"
+                        "status='present' WHERE path=?",
                         (stat.st_size, stat.st_mtime, stamp, path),
                     )
                 else:
                     # 只累加稳定次数，不动 updated_at：updated_at 语义是「上次内容变化时间」，
                     # 每次扫描都刷新会让 120 秒稳定闸门永远不通过。
                     conn.execute(
-                        "UPDATE media SET stable_scans=stable_scans+1 WHERE path=?", (path,)
+                        "UPDATE media SET stable_scans=stable_scans+1,status='present' "
+                        "WHERE path=?", (path,)
                     )
                 updated += 1
             else:
@@ -60,7 +70,11 @@ def scan_media(root: str) -> dict[str, int]:
                     (path, stat.st_size, stat.st_mtime, stamp, stamp),
                 )
                 discovered += 1
-    return {"discovered": discovered, "updated": updated, "total": discovered + updated}
+    # 索引要跟硬盘对齐：这次没扫到的，标成「已删除」而不是继续留在列表里骗人
+    missing = media_missing(str(root_path), seen)
+    media_restore(revived & seen)
+    return {"discovered": discovered, "updated": updated, "missing": missing,
+            "restored": len(revived & seen), "total": discovered + updated}
 
 
 def indexed_media(limit: int = 0) -> list[dict]:
@@ -72,7 +86,8 @@ def indexed_media(limit: int = 0) -> list[dict]:
 
 
 def _blank() -> dict[str, int]:
-    return {"videos": 0, "done": 0, "running": 0, "pending": 0, "failed": 0, "new": 0}
+    return {"videos": 0, "done": 0, "running": 0, "pending": 0, "failed": 0,
+            "new": 0, "missing": 0, "removed": 0}
 
 
 def library_tree(root: str, path: str = "", limit_children: int = 500) -> dict[str, Any]:
@@ -95,8 +110,8 @@ def library_tree(root: str, path: str = "", limit_children: int = 500) -> dict[s
 
     with connect() as conn:
         rows = conn.execute(
-            "SELECT m.path AS path, j.status AS status FROM media m "
-            "LEFT JOIN jobs j ON j.video_path = m.path"
+            "SELECT m.path AS path, m.status AS media_status, m.translate_done AS zh_done, "
+            "j.status AS status FROM media m LEFT JOIN jobs j ON j.video_path = m.path"
         ).fetchall()
 
     counts: dict[str, dict[str, int]] = {}   # 含所有子目录的递归计数
@@ -110,11 +125,15 @@ def library_tree(root: str, path: str = "", limit_children: int = 500) -> dict[s
             continue
         if not _is_within(folder, root_path):
             continue
-        status = row["status"]
-        bucket = ("new" if status is None else
-                  "done" if status in ("done", "skipped") else
-                  "failed" if status == "failed" else
-                  "running" if status == "running" else "pending")
+        if row["media_status"] == "missing":
+            bucket = "missing"
+        else:
+            status = row["status"]
+            bucket = ("done" if status in ("done", "skipped") or row["zh_done"] else
+                      "new" if status is None else
+                      "failed" if status == "failed" else
+                      "removed" if status == "removed" else
+                      "running" if status == "running" else "pending")
 
         here = direct.setdefault(str(folder), _blank())
         here["videos"] += 1

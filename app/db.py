@@ -6,11 +6,13 @@ import os
 import sqlite3
 import threading
 from contextlib import contextmanager
+from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
-from .config import DB_PATH, Settings
+from . import secretbox
+from .config import DB_PATH, ENCRYPTED_FIELDS, Settings
 
 BEIJING = timezone(timedelta(hours=8))  # 项目写死北京时间，跟容器 TZ 无关
 
@@ -25,7 +27,14 @@ CREATE TABLE IF NOT EXISTS media (
     mtime REAL NOT NULL,
     discovered_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    stable_scans INTEGER NOT NULL DEFAULT 0
+    stable_scans INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'present',
+    scrape_state TEXT NOT NULL DEFAULT '',
+    ja_srt TEXT NOT NULL DEFAULT '',
+    zh_srt TEXT NOT NULL DEFAULT '',
+    audio TEXT NOT NULL DEFAULT '',
+    asr_done INTEGER NOT NULL DEFAULT 0,
+    translate_done INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS jobs (
@@ -113,6 +122,15 @@ def connect() -> Iterator[sqlite3.Connection]:
 MIGRATIONS = (
     ("jobs", "scrape_round", "INTEGER NOT NULL DEFAULT 0"),
     ("jobs", "scrape_blocked", "INTEGER NOT NULL DEFAULT 0"),
+    # 媒体索引从「有没有这个文件」升级成「这部片干到哪一步了」。
+    # 全部按视频路径记录，删任务不会把进度一起删掉。
+    ("media", "status", "TEXT NOT NULL DEFAULT 'present'"),
+    ("media", "scrape_state", "TEXT NOT NULL DEFAULT ''"),
+    ("media", "ja_srt", "TEXT NOT NULL DEFAULT ''"),
+    ("media", "zh_srt", "TEXT NOT NULL DEFAULT ''"),
+    ("media", "audio", "TEXT NOT NULL DEFAULT ''"),
+    ("media", "asr_done", "INTEGER NOT NULL DEFAULT 0"),
+    ("media", "translate_done", "INTEGER NOT NULL DEFAULT 0"),
 )
 
 
@@ -143,15 +161,25 @@ def load_settings() -> Settings:
         row = conn.execute("SELECT value FROM settings WHERE key='main'").fetchone()
     if not row:
         return Settings()
-    return Settings.from_dict(json.loads(row["value"]))
+    data = json.loads(row["value"])
+    # 落库时密钥是密文；这里解密回明文只给进程内存用，不经过任何 API。
+    for field in ENCRYPTED_FIELDS:
+        if isinstance(data.get(field), str):
+            data[field] = secretbox.decrypt(data[field])
+    return Settings.from_dict(data)
 
 
 def save_settings(settings: Settings) -> None:
+    data = asdict(settings)
+    for field in ENCRYPTED_FIELDS:
+        if isinstance(data.get(field), str):
+            data[field] = secretbox.encrypt(data[field])
+    payload = json.dumps(data, ensure_ascii=False)
     with _LOCK, connect() as conn:
         conn.execute(
             "INSERT INTO settings(key,value) VALUES('main',?) "
             "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-            (settings.to_json(),),
+            (payload,),
         )
 
 
@@ -340,3 +368,82 @@ def counter_get(key: str) -> float:
     with connect() as conn:
         row = conn.execute("SELECT value FROM counters WHERE key=?", (key,)).fetchone()
     return float(row["value"]) if row else 0.0
+
+
+def counter_reserve(key: str, need: float, budget: float) -> tuple[bool, float]:
+    """原子地「检查预算并预扣」，返回 (是否允许, 扣之前的已用量)。
+
+    以前是 counter_get 看一眼、发完请求再 counter_add，多线程时两个 worker
+    会同时判定「还剩够」，一起把额度打穿。这里把判断和记账放进同一个
+    BEGIN IMMEDIATE 事务，谁能扣到谁才发请求。
+    """
+    with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT value FROM counters WHERE key=?", (key,)).fetchone()
+        used = float(row["value"]) if row else 0.0
+        if budget > 0 and used + need > budget:
+            return False, used
+        conn.execute(
+            "INSERT INTO counters(key,value) VALUES(?,?) "
+            "ON CONFLICT(key) DO UPDATE SET value=value+excluded.value",
+            (key, float(need)),
+        )
+    return True, used
+
+
+# ---------------------------------------------------------------- media manifest
+
+
+MEDIA_STATE_FIELDS = ("status", "scrape_state", "ja_srt", "zh_srt", "audio",
+                      "asr_done", "translate_done")
+
+
+def media_get(path: str) -> dict[str, Any] | None:
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM media WHERE path=?", (path,)).fetchone()
+    return dict(row) if row else None
+
+
+def media_set(path: str, **fields: Any) -> None:
+    """按视频路径记「这部片干到哪了」。不认识的字段直接丢掉。"""
+    data = {k: v for k, v in fields.items() if k in MEDIA_STATE_FIELDS}
+    if not data:
+        return
+    keys = ", ".join(f"{k}=?" for k in data)
+    with connect() as conn:
+        conn.execute(f"UPDATE media SET {keys} WHERE path=?", (*data.values(), str(path)))
+
+
+def media_missing(root: str, seen: set[str]) -> int:
+    """把 root 下这次没扫到的索引行标成 missing，并把它们的未完成任务也标掉。
+
+    只标记、不删除：用户想彻底清掉时走「清理 / 删除已失效记录」，
+    那时候才连同日志、音频、字幕一起删。
+    """
+    prefix = root.rstrip(os.sep) + os.sep
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT path FROM media WHERE (path=? OR path LIKE ?) AND status!='missing'",
+            (root, prefix + "%")).fetchall()
+        stale = [r["path"] for r in rows if r["path"] not in seen]
+        for path in stale:
+            conn.execute("UPDATE media SET status='missing' WHERE path=?", (path,))
+            # 已经完成/跳过的历史不动，只把还没跑完的从队列里摘出去
+            conn.execute(
+                "UPDATE jobs SET status='removed', message='源文件已不存在' "
+                "WHERE video_path=? AND status IN ('pending','failed','running')", (path,))
+    return len(stale)
+
+
+def media_restore(paths: set[str]) -> int:
+    """文件回来了：索引恢复 present，之前被摘掉的任务重新排队。"""
+    if not paths:
+        return 0
+    items = list(paths)
+    with connect() as conn:
+        marks = ",".join("?" * len(items))
+        conn.execute(f"UPDATE media SET status='present' WHERE path IN ({marks})", items)
+        cur = conn.execute(
+            f"UPDATE jobs SET status='pending', message='文件回来了，重新排队' "
+            f"WHERE video_path IN ({marks}) AND status='removed'", items)
+        return cur.rowcount

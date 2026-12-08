@@ -9,6 +9,7 @@
 import re
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 from tests import env  # noqa: F401  (设置 DATA_DIR 等环境变量)
 
@@ -65,7 +66,17 @@ class DefaultsTest(unittest.TestCase):
         self.assertNotIn('name="deepl_api_key" type="password"', html)
         init_db()
         save_settings(Settings(deepl_api_key="abc-123:fx"))
-        self.assertEqual(app_main.get_settings()["deepl_api_key"], "abc-123:fx")
+        # 浏览器（无 Bearer token）看明文；AI 用 token 读只能拿到星号
+        browser = SimpleNamespace(headers={})
+        self.assertEqual(app_main.get_settings(browser)["deepl_api_key"], "abc-123:fx")
+        token = load_settings().api_token or "hs_test"
+        settings = load_settings()
+        settings.api_token = token
+        save_settings(settings)
+        ai = SimpleNamespace(headers={"authorization": f"Bearer {token}"})
+        redacted = app_main.get_settings(ai)
+        self.assertEqual(redacted["deepl_api_key"], "********")
+        self.assertTrue(redacted["secrets_configured"]["deepl_api_key"])
 
 
 class SingleSaveEntryTest(unittest.TestCase):

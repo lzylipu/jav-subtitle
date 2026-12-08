@@ -235,9 +235,11 @@ class SafetyTests(unittest.TestCase):
 
 
 class DefaultSettingsTests(unittest.TestCase):
-    def test_workers_default_to_one(self):
+    def test_workers_default_to_two(self):
+        """默认 2 路：单路 1 太慢，开太多在 8G 机器上会被 OOM。设置页可改。"""
         s = Settings()
-        self.assertEqual((s.extract_workers, s.asr_workers, s.translate_workers), (1, 1, 1))
+        self.assertEqual((s.extract_workers, s.asr_workers, s.translate_workers), (2, 2, 2))
+        self.assertEqual(s.scrape_workers, 2)
 
     def test_no_secret_in_defaults(self):
         s = Settings()

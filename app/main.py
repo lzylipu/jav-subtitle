@@ -24,8 +24,8 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from pydantic import BaseModel
 
-from . import asr, cleanup, pipeline, scraping
-from .config import DATA_DIR, Settings, settings_from_env
+from . import asr, cleanup, pipeline, scraping, secretbox
+from .config import DATA_DIR, SECRET_FIELDS, Settings, settings_from_env
 from .db import (
     add_event, connect, init_db, job_events, load_settings, save_settings,
 )
@@ -58,6 +58,32 @@ def _bearer(request: Request) -> str:
     if header.lower().startswith("bearer "):
         return header[7:].strip()
     return ""
+
+
+def _token_caller(request: Request) -> bool:
+    """这次请求是「AI 拿 token 调的」还是「人在浏览器里点的」。
+
+    人看设置页要看明文（要核对 DeepL 的 :fx 有没有抄全）；
+    AI 通过 token 读，只给 `********`——它的调用记录会进模型上下文/中转站日志，
+    明文 key 出现在那儿就等于泄露。
+    """
+    token = _bearer(request)
+    if not token:
+        return False
+    settings = load_settings()
+    return bool(settings.api_token and secrets.compare_digest(token, settings.api_token))
+
+
+def _redacted(settings: Settings) -> dict:
+    """给 token 调用方看的配置：密钥全打码，只保留「配没配」。"""
+    data = settings.safe_dict()
+    configured = {}
+    for field in SECRET_FIELDS:
+        configured[field] = bool(getattr(settings, field, ""))
+        data[field] = secretbox.mask(getattr(settings, field, ""))
+    data["api_token"] = secretbox.mask(settings.api_token)
+    data["secrets_configured"] = configured
+    return data
 
 
 PASSWORD_FILE = DATA_DIR / "admin-password.txt"          # 老版本只有一个口令，留着做迁移
@@ -480,6 +506,7 @@ class SettingsPatch(BaseModel):
     scrape_prefer: str | None = None
     scrape_min_interval: float | None = None
     scrape_hourly_limit: int | None = None
+    scrape_workers: int | None = None
     scrape_rounds: int | None = None
     scrape_round_gap: float | None = None
     subdl_api_key: str | None = None
@@ -525,8 +552,12 @@ def home():
 
 
 @app.get("/api/settings")
-def get_settings():
-    return load_settings().safe_dict()
+def get_settings(request: Request):
+    """浏览器里看是明文（方便核对 key），AI 用 token 读只能拿到打码值。"""
+    settings = load_settings()
+    if _token_caller(request):
+        return _redacted(settings)
+    return settings.safe_dict()
 
 
 @app.get("/api/settings/defaults")
@@ -560,6 +591,12 @@ def set_settings(patch: SettingsPatch):
             value = ",".join(p for p in parse_fallback(value)
                              if p != normalize_provider(patch.translate_provider
                                                        or data.get("translate_provider", "")))
+        if key in ("extract_workers", "asr_workers", "translate_workers", "scrape_workers"):
+            # 再乱填也不让它把机器压死：1~8 路，超了夹回边界
+            try:
+                value = max(1, min(8, int(value)))
+            except (TypeError, ValueError):
+                continue
         data[key] = value
     # 刮削平台界面上已不可选：无论这次有没有提交这个字段，库里都收敛成 subtitlecat
     data["scrape_providers"] = "subtitlecat"
@@ -605,7 +642,11 @@ def library(path: str = ""):
 
 @app.post("/api/enqueue")
 def enqueue(body: EnqueueBody):
-    """把某个目录（含子目录）下已索引的视频加入队列。"""
+    """把某个目录（含子目录）下已索引的视频加入队列。
+
+    返回明细：新入队多少、已在队列多少、已有字幕跳过多少、
+    以及各自从哪个阶段开始（有些直接跳到转写/翻译，因为产物还在）。
+    """
     settings = load_settings()
     media_root = Path(settings.media_root).expanduser().resolve()
     scope = Path(body.path).expanduser().resolve() if body.path else media_root
@@ -614,10 +655,10 @@ def enqueue(body: EnqueueBody):
     if not scope.is_dir():
         raise HTTPException(400, f"目录不存在: {scope}")
     try:
-        queued = pipeline.queue_indexed(str(scope), force=body.force, limit=body.limit)
+        report = pipeline.enqueue_report(str(scope), force=body.force, limit=body.limit)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
-    return {"queued": queued, "path": str(scope), "counts": pipeline.count_pending(str(scope))}
+    return {**report, "path": str(scope), "counts": pipeline.count_pending(str(scope))}
 
 
 # ------------------------------------------------------------------ jobs
@@ -680,6 +721,76 @@ def retry_failed():
             "message='批量重试' WHERE status='failed'")
         count = cur.rowcount
     return {"ok": True, "count": count}
+
+
+class DeleteJobsBody(BaseModel):
+    ids: list[int] = []           # 明确指定任务 id
+    status: str = ""              # 或者按状态（removed / failed / skipped / done）
+    stage: str = ""               # 或者按阶段
+    scope: str = ""               # 或者按目录（含子目录），空 = 整个媒体根目录
+    subtitles: bool = True        # 连 .srt 一起删
+    audio: bool = True            # 连抽出来的音频一起删
+    index: bool = False           # 连索引里那一行也删（默认保留，只清任务）
+
+
+@app.delete("/api/jobs/{job_id}")
+def delete_one(job_id: int, subtitles: bool = True, audio: bool = True):
+    """删一条任务，连带它产出的音频和字幕。原视频不动。"""
+    result = cleanup.delete_jobs([job_id], load_settings().target_language,
+                                 subtitles=subtitles, audio=audio)
+    if result["jobs"] == 0:
+        raise HTTPException(404, "任务不存在")
+    return {"ok": True, **result}
+
+
+@app.post("/api/jobs/delete")
+def delete_many(body: DeleteJobsBody):
+    """按 id / 状态 / 阶段 / 目录批量删任务，并清掉它们的产物。"""
+    settings = load_settings()
+    media_root = Path(settings.media_root).expanduser().resolve()
+    where, params = [], []
+    if body.ids:
+        where.append(f"id IN ({','.join('?' * len(body.ids))})")
+        params.extend(body.ids)
+    if body.status:
+        where.append("status=?")
+        params.append(body.status)
+    if body.stage:
+        where.append("stage=?")
+        params.append(body.stage)
+    if body.scope:
+        scope = Path(body.scope).expanduser().resolve()
+        if scope != media_root and not scope.is_relative_to(media_root):
+            raise HTTPException(400, "目录不在媒体根目录内")
+        prefix = str(scope).rstrip(os.sep) + os.sep
+        where.append("(video_path=? OR video_path LIKE ?)")
+        params.extend([str(scope), prefix + "%"])
+    if not where:
+        raise HTTPException(400, "至少要指定 ids / status / stage / scope 之一，避免一次删光")
+    sql = "SELECT id, video_path FROM jobs WHERE " + " AND ".join(where)
+    with connect() as conn:
+        rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+    ids = [r["id"] for r in rows]
+    if body.index and rows:
+        paths = sorted({r["video_path"] for r in rows})
+        with connect() as conn:
+            marks = ",".join("?" * len(paths))
+            conn.execute(f"DELETE FROM media WHERE path IN ({marks})", paths)
+    result = cleanup.delete_jobs(ids, settings.target_language,
+                                 subtitles=body.subtitles, audio=body.audio)
+    return {"ok": True, **result, "count": result["jobs"]}
+
+
+@app.post("/api/clean/orphans")
+def clean_orphans(scope: str = ""):
+    """一键清掉「源文件已不存在」的索引、任务和产物。"""
+    settings = load_settings()
+    media_root = Path(settings.media_root).expanduser().resolve()
+    scope_path = Path(scope).expanduser().resolve() if scope else media_root
+    if scope_path != media_root and not scope_path.is_relative_to(media_root):
+        raise HTTPException(400, "目录不在媒体根目录内")
+    return {"ok": True, **cleanup.delete_orphans(scope_path, media_root,
+                                                 settings.target_language)}
 
 
 @app.post("/api/scrape/restart")
@@ -927,6 +1038,13 @@ AI_HELP = {
         {"method": "GET", "path": "/api/jobs/{id}/events", "desc": "单个任务日志"},
         {"method": "POST", "path": "/api/jobs/{id}/retry", "desc": "重试单个任务"},
         {"method": "POST", "path": "/api/jobs/retry-failed", "desc": "重试全部失败"},
+        {"method": "DELETE", "path": "/api/jobs/{id}?subtitles=1&audio=1",
+         "desc": "删一条任务，连带删掉它产出的音频和字幕（原视频不动）"},
+        {"method": "POST", "path": "/api/jobs/delete",
+         "body": {"status": "removed", "subtitles": True, "audio": True},
+         "desc": "按 ids/status/stage/scope 批量删任务并清产物"},
+        {"method": "POST", "path": "/api/clean/orphans?scope=",
+         "desc": "清掉源文件已不存在的索引、任务和产物"},
         {"method": "POST", "path": "/api/scrape/restart",
          "desc": "未完成任务全部回到刮削队列第 1 轮（不动已抽好的音频）"},
         {"method": "POST", "path": "/api/jobs/{id}/priority", "body": {"delta": 10}, "desc": "调整优先级"},
@@ -993,9 +1111,14 @@ def logs(limit: int = 100, since_id: int = 0, level: str = ""):
 
 
 @app.get("/api/ai/token")
-def get_token():
+def get_token(request: Request):
     settings = load_settings()
-    return {"token": settings.api_token, "readonly": settings.api_token_readonly,
+    token = settings.api_token
+    # 用 token 自己来读 token：只回「有没有配」，不回明文
+    if _token_caller(request):
+        return {"token": secretbox.mask(token), "readonly": settings.api_token_readonly,
+                "web_url": settings.web_public_url, "configured": bool(token)}
+    return {"token": token, "readonly": settings.api_token_readonly,
             "web_url": settings.web_public_url}
 
 
@@ -1026,4 +1149,4 @@ def health():
             conn.execute("SELECT 1").fetchone()
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(503, f"数据库不可用: {exc}") from exc
-    return {"ok": True, "version": "3.11.0"}
+    return {"ok": True, "version": "3.12.0"}

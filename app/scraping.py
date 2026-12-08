@@ -160,11 +160,18 @@ def score_candidate(query: Query, name: str, release: str = "", note: str = "") 
     haystack = _norm(f"{name} {release} {note}")
     if query.release:
         compact = re.sub(r"[^a-z0-9]", "", haystack)
-        if re.sub(r"[^a-z0-9]", "", query.release.lower()) in compact:
+        want = re.sub(r"[^a-z0-9]", "", query.release.lower())
+        if want in compact:
             return 1.0
-        # 番号数字段单独出现也算半对（很多站把 PPPD-424 写成 PPPD 424 或 pppd424）
+        # 番号数字段单独出现也算半对（很多站把 PPPD-424 写成 PPPD 424 或 pppd424）。
+        # 但必须确认候选里没有「另一个明确的番号」：SSIS-424 的字幕不能被 PPBD-424 认领。
         digits = re.sub(r"\D", "", query.release)
         if len(digits) >= 3 and digits in compact:
+            others = {re.sub(r"[^a-z0-9]", "", f"{a}{b}".lower())
+                      for a, b in RELEASE_RE.findall(haystack)}
+            others.discard("")
+            if others and want not in others:
+                return 0.0
             return max(ACCEPT_SCORE, 0.8)
     if not query.tokens:
         return 0.0

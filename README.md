@@ -413,3 +413,84 @@ Subf2m（有站页但 JS 渲染，拿不到下载链）。
 POST /api/scrape/restart
 ```
 
+
+---
+
+## 🧭 索引对账 / 任务删除 / 密钥加密（v3.12）
+
+### Index reconciliation / job deletion / secrets at rest
+
+这一版把「库里的索引和磁盘上的真实文件对不上」这件事彻底修了，顺手把删除、并发、密钥都补齐。
+
+**1. 重新索引 = 和磁盘对账**
+
+扫描不再只增不减。文件被删掉的，索引标成 `missing`，它的未完成任务标成 `removed`（源文件已不存在）；
+文件又放回来的，自动恢复成 `present` 并重新排队。
+
+```
+2000 部 → 删到 1900 部 → 点「重新索引」→ 索引就是 1900 部
+```
+
+返回里直接给数字：
+
+```json
+{"discovered":0,"updated":1899,"missing":1,"restored":0,"total":1900}
+```
+
+**2. 任务产物按「视频路径」存，不按 job id**
+
+音频放 `data/audio/<视频路径哈希>.wav`，工作字幕放 `data/work/<哈希>.ja.srt`。
+所以删任务、重建索引都不会把已经算好的音频/日文字幕弄丢。
+
+重新入队时会**从断点续上**：已有中文成品 → 直接算完成；已有日文字幕 → 从翻译开始；
+已有音频 → 从转写开始；都没有才从刮削开始。入队返回会告诉你每条落在哪：
+
+```json
+{"queued":4,"already":0,"done":1,"no_file":0,"by_stage":{"scrape":3,"asr":1}}
+```
+
+**3. 删除：多粒度，连产物一起删**
+
+| 动作 | 接口 | 删什么 |
+|---|---|---|
+| 删一条任务 | `DELETE /api/jobs/{id}?subtitles=1&audio=1` | 任务 + 日志 + 音频 + 字幕，**原片不动** |
+| 按状态/阶段/目录批量删 | `POST /api/jobs/delete` | 同上，可带 `ids` / `status` / `stage` / `scope` |
+| 清理「源文件已不存在」的记录 | `POST /api/clean/orphans` | 索引行 + 任务 + 产物，原片（已没了）不动 |
+
+`POST /api/jobs/delete` 不允许空条件，避免一键删光：空 body 会返回 400。
+界面上任务行有「删除」按钮，任务栏有「删除已失效」按钮。
+
+**4. 密钥不再明文出现在 API 里**
+
+设置项里所有 key / token 落盘前用 `data/secret.key`（0600）加密，库里看到的是 `enc1:...`。
+
+- 浏览器/设置页读：明文（方便核对）
+- 带 `Authorization: Bearer` 的 AI 调用读：`********` + `secrets_configured` 布尔
+
+```json
+{"deepl_api_key":"********","api_token":"********",
+ "secrets_configured":{"deepl_api_key":true,"openai_api_key":false}}
+```
+
+AI 想改配置仍然可以 `PUT /api/settings`，只是读不回明文。
+
+**5. 并发可配**
+
+`scrape_workers` / `extract_workers` / `asr_workers` / `translate_workers` 全部默认 **2**，
+设置页可改（1–8）。刮削并发不会绕过 `scrape_min_interval` 和 `scrape_hourly_limit` 两道闸。
+设备信息里会按 `/proc/meminfo` 给转写并发建议：
+
+```
+可用 7.9G，small 单路约 1.0G，建议转写并发 4 路
+```
+
+**6. 手机端列表有边界**
+
+375px 下目录列表和任务列表固定最高 `56vh`、框内滚动，几千个目录也不会把页面拉长到滑不到底。
+
+**7. 顺手修的**
+
+- 每日字符预算改成原子预占（`BEGIN IMMEDIATE`），多翻译线程不会一起超支；失败退款
+- 预算重置时间统一按北京时间 00:00（原来阻塞恢复按 UTC，最多多堵 8 小时）
+- 翻译预算/渠道异常只阻塞翻译阶段，不再连刮削、抽音频、转写一起停
+- 番号匹配加了一道「候选里出现别的发行码就判不匹配」，减少数字子串误配

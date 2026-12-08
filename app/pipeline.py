@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import threading
@@ -15,8 +16,9 @@ from pathlib import Path
 from . import asr, scraping, subtitles
 from .config import AUDIO_DIR, DATA_DIR, Settings
 from .db import (
-    add_event, advance, claim, connect, counter_add, counter_get, fail, finish,
-    load_settings, now, stage_label, today, tm_lookup, tm_store, update_job,
+    BEIJING, add_event, advance, claim, connect, counter_add, counter_get, counter_reserve,
+    fail, finish, load_settings, media_get, media_set, now, stage_label, today, tm_lookup,
+    tm_store, update_job,
 )
 from .ratelimit import limiter
 from .subtitles import Cue, atomic_write, format_cues, parse_srt, render_srt, target_paths
@@ -63,6 +65,83 @@ class BudgetExceeded(RuntimeError):
     pass
 
 
+# ------------------------------------------------------------------- artifacts
+#
+# 产物按「视频路径的哈希」命名，不再按任务 id。
+# 这样删任务、重建索引、隔天再加回队列时，抽好的音频和转好的日文字幕还在，
+# 直接从下一阶段接着跑，不用再花几个小时重算。老任务按 id 命名的文件仍然认。
+
+
+def artifact_key(video: Path) -> str:
+    return hashlib.sha1(str(video).encode("utf-8")).hexdigest()[:16]
+
+
+def audio_path_for(video: Path) -> Path:
+    return AUDIO_DIR / f"{artifact_key(video)}.wav"
+
+
+def ja_work_path_for(video: Path) -> Path:
+    return WORK_DIR / f"{artifact_key(video)}.ja.srt"
+
+
+def _usable(path: Path) -> bool:
+    try:
+        return path.is_file() and path.stat().st_size > 0
+    except OSError:
+        return False
+
+
+def _inside(video: Path, root: Path) -> bool:
+    """视频必须真的存在、不是软链、且在当前媒体根目录内。"""
+    try:
+        if video.is_symlink() or not video.is_file():
+            return False
+        return video.resolve().is_relative_to(root)
+    except OSError:
+        return False
+
+
+def existing_audio(job: dict, video: Path) -> Path:
+    """任务里记的 → 老的 job id 命名 → 按路径哈希。谁在就用谁。"""
+    for candidate in (Path(job.get("audio_path") or ""), AUDIO_DIR / f"{job['id']}.wav"):
+        if candidate and str(candidate) not in (".", "") and _usable(candidate):
+            return candidate
+    return audio_path_for(video)
+
+
+def existing_ja_work(job: dict, video: Path) -> Path:
+    for candidate in (Path(job.get("ja_srt") or ""), ja_work_path_for(video),
+                      WORK_DIR / f"{job['id']}.ja.srt"):
+        if candidate and str(candidate) not in (".", "") and _usable(candidate):
+            return candidate
+    return ja_work_path_for(video)
+
+
+def resume_stage(video: Path, settings: Settings) -> tuple[str, dict]:
+    """看硬盘和索引清单，决定这部片该从哪一阶段开始。
+
+    返回值给入队用：stage 是起点，extra 是要顺手写进 job 的路径。
+    判断只看「文件真的在不在」，索引里记了但盘上没有的一律当没做过。
+    """
+    target, sidecar_ja = target_paths(video, settings.target_language)
+    media = media_get(str(video)) or {}
+    if _usable(target) and not settings.overwrite_existing:
+        return "done", {"zh_srt": str(target)}
+    if _usable(sidecar_ja):
+        return "translate", {"ja_srt": str(sidecar_ja)}
+    recorded_ja = Path(media.get("ja_srt") or "")
+    if _usable(recorded_ja):
+        return "translate", {"ja_srt": str(recorded_ja)}
+    if _usable(ja_work_path_for(video)):
+        return "translate", {"ja_srt": str(ja_work_path_for(video))}
+    recorded_audio = Path(media.get("audio") or "")
+    if _usable(recorded_audio):
+        return "asr", {"audio_path": str(recorded_audio)}
+    if _usable(audio_path_for(video)):
+        return "asr", {"audio_path": str(audio_path_for(video))}
+    return "scrape", {}
+
+
 # --------------------------------------------------------------------- helpers
 
 
@@ -80,19 +159,23 @@ def translator(settings: Settings):
 
 
 def _next_midnight() -> float:
-    tomorrow = (datetime.now(timezone.utc) + timedelta(days=1)).replace(
+    """北京时间次日零点。日期按北京时间算，解封时间也必须按北京时间。"""
+    tomorrow = (datetime.now(BEIJING) + timedelta(days=1)).replace(
         hour=0, minute=0, second=0, microsecond=0)
     return tomorrow.timestamp()
 
 
 def ensure_budget(need: int, settings: Settings) -> None:
+    """检查并预扣预算。检查和扣减是同一个事务，多 worker 也不会一起超支。
+
+    budget=0 时不做限制，但仍然记账（chars_today 要给界面看）。
+    """
     budget = settings.daily_char_budget
-    if budget <= 0:
-        return
-    used = counter_get(f"chars:{today()}")
-    if used + need > budget:
+    ok, used = counter_reserve(f"chars:{today()}", need, budget)
+    if not ok:
         budget_block_until["ts"] = _next_midnight()
-        raise BudgetExceeded(f"今日翻译预算已用完（{int(used)}/{budget} 字），明天 00:00 UTC 后继续")
+        raise BudgetExceeded(
+            f"今日翻译预算已用完（{int(used)}/{budget} 字），明天北京时间 00:00 后继续")
 
 
 def pause(reason: str = "手动暂停") -> None:
@@ -105,13 +188,19 @@ def resume() -> None:
     pause_event.clear()
 
 
-def blocked() -> str:
+def blocked(stage: str | None = None) -> str:
+    """哪一阶段被挡住。stage=None 表示「问有没有任何阻塞」。
+
+    以前翻译预算或密钥没配会把四个阶段一起按住，刮削和转写明明能跑也得停。
+    现在只有 translate 会因为这些原因停下，其它阶段照常领任务。
+    """
     if pause_event.is_set():
         return pause_info["reason"] or "已暂停"
-    if time.time() < budget_block_until["ts"]:
-        return "翻译预算暂停中，等待跨日"
-    if time.time() < config_wait_until["ts"]:
-        return config_wait_reason["text"] or "翻译接口未配置，等待设置"
+    if stage in (None, "translate"):
+        if time.time() < budget_block_until["ts"]:
+            return "翻译预算暂停中，等待跨日"
+        if time.time() < config_wait_until["ts"]:
+            return config_wait_reason["text"] or "翻译接口未配置，等待设置"
     return ""
 
 
@@ -200,6 +289,7 @@ def handle_scrape(job: dict, settings: Settings) -> None:
 
     add_event(job["id"],
               f"刮了 {rounds} 轮都没有，确认站上没有，转去抽音频转写", "info")
+    media_set(str(video), scrape_state="miss")
     advance(job["id"], "extract", 10, "字幕站没有，开始抽音频")
 
 
@@ -237,13 +327,16 @@ def _write_scraped(job: dict, settings: Settings, video: Path, target: Path,
                f"刮削到中文字幕（{result.source_name}，{len(result.cues)} 条）",
                zh_srt=str(target), char_count=chars)
         add_event(job["id"], f"用 {result.provider} 的中文字幕，跳过转写和翻译", "info")
+        media_set(str(video), scrape_state="zh", zh_srt=str(target), translate_done=1)
         return True
 
+    # 工作用的日文字幕按视频路径存：删了任务再加回来还能直接翻译，不用重刮
     WORK_DIR.mkdir(parents=True, exist_ok=True)
-    working = WORK_DIR / f"{job['id']}.ja.srt"
+    working = ja_work_path_for(video)
     subtitles.atomic_write(working, rendered, overwrite=True)
     if settings.keep_japanese_srt:
         subtitles.atomic_write(japanese, rendered, overwrite=True)
+    media_set(str(video), scrape_state="ja", ja_srt=str(working))
     advance(job["id"], "translate", 70,
             f"刮削到日文字幕（{result.source_name}，{len(result.cues)} 条），跳过转写",
             ja_srt=str(working), detected_language="ja", char_count=chars)
@@ -267,6 +360,7 @@ def handle_extract(job: dict, settings: Settings) -> None:
     target, japanese = target_paths(video, settings.target_language)
     if target.exists() and not settings.overwrite_existing:
         finish(job["id"], "done", "skipped", "已存在中文字幕", zh_srt=str(target))
+        media_set(str(video), zh_srt=str(target), translate_done=1)
         return
 
     duration = asr.probe_duration(video)
@@ -276,18 +370,32 @@ def handle_extract(job: dict, settings: Settings) -> None:
     # 走到这里说明刮削已经跑完并确认站上没有（或老任务升级上来的兜底）。
     # 已有日文字幕就直接翻译，别再抽音频。
     if japanese.is_file():
+        media_set(str(video), ja_srt=str(japanese))
         advance(job["id"], "translate", 70, "复用已有日文字幕", ja_srt=str(japanese))
         return
 
-    audio = AUDIO_DIR / f"{job['id']}.wav"
-    if not audio.exists() or audio.stat().st_size == 0:
+    audio = existing_audio(job, video)
+    if not _usable(audio):
+        audio = audio_path_for(video)
         asr.extract_audio(video, audio)
+        add_event(job["id"], "抽音频完成", "info")
+    else:
+        # 上次抽过、任务删了又加回来：直接复用，省几十分钟
+        add_event(job["id"], f"复用已有音频：{audio.name}", "info")
+    media_set(str(video), audio=str(audio))
     advance(job["id"], "asr", 10, "音频已提取", audio_path=str(audio))
 
 
 def handle_asr(job: dict, settings: Settings) -> None:
-    audio = Path(job["audio_path"] or "")
-    if not audio.is_file():
+    video = Path(job["video_path"])
+    root = Path(settings.media_root).expanduser().resolve()
+    if not _inside(video, root):
+        finish(job["id"], "asr", "skipped", "视频不在当前媒体目录内")
+        return
+    audio = Path(job["audio_path"] or "") if job["audio_path"] else existing_audio(job, video)
+    if not _usable(audio):
+        audio = existing_audio(job, video)
+    if not _usable(audio):
         advance(job["id"], "extract", 0, "音频文件丢失，重新提取")
         return
 
@@ -335,7 +443,7 @@ def handle_asr(job: dict, settings: Settings) -> None:
     rendered = render_srt(cues)
 
     WORK_DIR.mkdir(parents=True, exist_ok=True)
-    working = WORK_DIR / f"{job['id']}.ja.srt"
+    working = ja_work_path_for(video)
     atomic_write(working, rendered, overwrite=True)
     if settings.keep_japanese_srt:
         atomic_write(target_paths(Path(job["video_path"]), settings.target_language)[1],
@@ -347,6 +455,8 @@ def handle_asr(job: dict, settings: Settings) -> None:
     if not settings.keep_audio:
         audio.unlink(missing_ok=True)
 
+    media_set(str(video), ja_srt=str(working), asr_done=1,
+              audio="" if not settings.keep_audio else str(audio))
     advance(job["id"], "translate", 70, f"转写完成 {len(cues)} 条（{elapsed:.0f} 秒）",
             ja_srt=str(working), char_count=sum(len(c.text) for c in cues),
             detected_language=language, asr_seconds=elapsed)
@@ -354,12 +464,17 @@ def handle_asr(job: dict, settings: Settings) -> None:
 
 def handle_translate(job: dict, settings: Settings) -> None:
     video = Path(job["video_path"])
+    root = Path(settings.media_root).expanduser().resolve()
+    if not _inside(video, root):
+        finish(job["id"], "translate", "skipped", "视频不在当前媒体目录内")
+        return
     target, _ = target_paths(video, settings.target_language)
     if target.exists() and not settings.overwrite_existing:
         finish(job["id"], "done", "skipped", "已存在中文字幕", zh_srt=str(target))
+        media_set(str(video), zh_srt=str(target), translate_done=1)
         return
 
-    source = Path(job["ja_srt"] or WORK_DIR / f"{job['id']}.ja.srt")
+    source = existing_ja_work(job, video)
     if not source.is_file():
         fallback = target_paths(video, settings.target_language)[1]
         source = fallback if fallback.is_file() else source
@@ -411,12 +526,13 @@ def handle_translate(job: dict, settings: Settings) -> None:
             try:
                 outputs = engine.translate([chunk[i] for i in missing])
             except Exception as exc:
+                # 这一批没发成功：把预扣的字数退回去，别让预算替失败买单
+                counter_add(f"chars:{today()}", -need)
                 add_event(job["id"],
                           f"翻译第 {start // batch_size + 1} 批（{start + 1}–"
                           f"{start + len(chunk)} 条）失败：{type(exc).__name__}: {exc}",
                           "error")
                 raise
-            counter_add(f"chars:{today()}", need)
             last_translate_error["text"] = ""
             counter_add("translate.total_chars", need)
             # 主渠道不可用、自动切到备用渠道时如实播报一次，
@@ -449,6 +565,7 @@ def handle_translate(job: dict, settings: Settings) -> None:
     elapsed = time.time() - started
     counter_add("translate.wall_seconds", elapsed)
     message = "完成" if not kept else f"完成（{kept} 条保留日文原文）"
+    media_set(str(video), zh_srt=str(target), translate_done=1)
     finish(job["id"], "done", "done", message,
            zh_srt=str(target), translate_seconds=elapsed, cached_chars=cached_chars)
 
@@ -461,7 +578,9 @@ HANDLERS = {"scrape": handle_scrape, "extract": handle_extract,
 
 
 def _worker_count(stage: str, settings: Settings) -> int:
-    return max(1, {"scrape": 1,          # 刮削有全局闸门，多开只会互相等
+    # 刮削以前写死 1；现在可配，但要配合每小时闸门一起用，
+    # 开 2 路不会绕过 scrape_hourly_limit 和 scrape_min_interval。
+    return max(1, {"scrape": getattr(settings, "scrape_workers", 2),
                    "extract": settings.extract_workers,
                    "asr": settings.asr_workers,
                    "translate": settings.translate_workers}.get(stage, 1))
@@ -472,7 +591,7 @@ def _loop(stage: str, index: int) -> None:
     while not stop_event.is_set():
         try:
             settings = current_settings()
-            if index >= _worker_count(stage, settings) or blocked():
+            if index >= _worker_count(stage, settings) or blocked(stage):
                 stop_event.wait(3)
                 continue
             job = claim(stage)
@@ -543,8 +662,11 @@ def recover_stale() -> int:
 # --------------------------------------------------------------------- enqueue
 
 
-def queue_indexed(root: str | None = None, force: bool = False, limit: int = 0) -> int:
-    """把已索引、条件满足的视频加入队列。
+def enqueue_report(root: str | None = None, force: bool = False, limit: int = 0) -> dict:
+    """把已索引、条件满足的视频加入队列，并给出「为什么没全进去」的明细。
+
+    起点不再固定是刮削：硬盘上已有音频就从转写开始，已有日文字幕就从翻译开始。
+    删了任务再加回来也一样，不会把已经干过的活再干一遍。
 
     root  限定只处理某个目录（含子目录）；None 表示整库。
     force 用户在 UI 上手动点了「开始处理」，跳过「文件已稳定 120 秒」的闸门。
@@ -556,14 +678,19 @@ def queue_indexed(root: str | None = None, force: bool = False, limit: int = 0) 
     if scope != media_root and not scope.is_relative_to(media_root):
         raise ValueError("目录不在媒体根目录内")
 
-    queued = 0
+    report = {"queued": 0, "already": 0, "done": 0, "no_file": 0, "by_stage": {}}
     with connect() as conn:
-        rows = conn.execute("SELECT * FROM media ORDER BY path").fetchall()
+        rows = conn.execute(
+            "SELECT * FROM media WHERE status!='missing' ORDER BY path").fetchall()
+        existing_jobs = {r["video_path"] for r in conn.execute(
+            "SELECT video_path FROM jobs").fetchall()}
+        queued = 0
         for row in rows:
             if limit > 0 and queued >= limit:
                 break
             video = Path(row["path"])
             if not video.is_file() or video.is_symlink():
+                report["no_file"] += 1
                 continue
             try:
                 resolved = video.resolve()
@@ -571,6 +698,7 @@ def queue_indexed(root: str | None = None, force: bool = False, limit: int = 0) 
                     continue
                 stat = video.stat()
             except OSError:
+                report["no_file"] += 1
                 continue
             if not force:
                 unchanged = time.time() - datetime.fromisoformat(row["updated_at"]).timestamp()
@@ -578,19 +706,32 @@ def queue_indexed(root: str | None = None, force: bool = False, limit: int = 0) 
                         or stat.st_size != row["size"] or stat.st_mtime != row["mtime"]
                         or time.time() - stat.st_mtime < settings.min_file_age):
                     continue
-            if conn.execute("SELECT 1 FROM jobs WHERE video_path=?", (str(video),)).fetchone():
+            if str(video) in existing_jobs:
+                report["already"] += 1
                 continue
-            target, _ = target_paths(video, settings.target_language)
-            if target.exists() and not settings.overwrite_existing:
-                # 已有中文字幕：不建任务，也不留记录。这样以后删掉字幕再扫还能重新排队。
+            stage, extra = resume_stage(video, settings)
+            if stage == "done":
+                # 已经有中文字幕：不建任务，也不留记录。删了字幕再扫还能重新排队。
+                report["done"] += 1
                 continue
-            conn.execute(
-                "INSERT INTO jobs(video_path,stage,status,created_at,updated_at) VALUES(?,?,?,?,?)",
-                (str(video), "scrape", "pending", now(), time.time()))
+            columns = {"video_path": str(video), "stage": stage, "status": "pending",
+                       "created_at": now(), "updated_at": time.time(), **extra}
+            keys = ", ".join(columns)
+            marks = ", ".join("?" * len(columns))
+            conn.execute(f"INSERT INTO jobs({keys}) VALUES({marks})", tuple(columns.values()))
+            existing_jobs.add(str(video))
             queued += 1
+            report["by_stage"][stage] = report["by_stage"].get(stage, 0) + 1
+    report["queued"] = queued
     if queued:
-        add_event(0, f"用户选择目录 {scope}：新入队 {queued} 部", "info")
-    return queued
+        add_event(0, f"用户选择目录 {scope}：新入队 {queued} 部"
+                     + (f"（已有字幕跳过 {report['done']}）" if report["done"] else ""), "info")
+    return report
+
+
+def queue_indexed(root: str | None = None, force: bool = False, limit: int = 0) -> int:
+    """老接口：只要入队数量。新代码请用 enqueue_report 拿明细。"""
+    return int(enqueue_report(root, force=force, limit=limit)["queued"])
 
 
 def count_pending(scope: str | None = None) -> dict:
@@ -639,13 +780,52 @@ def config_ready(settings: Settings) -> bool:
     return any(single(p) for p in parse_fallback(getattr(settings, "translate_fallback", "")))
 
 
+MODEL_MEMORY_GB = {"small": 1.0, "medium": 2.4, "large-v3": 4.8}
+
+
+def _memory_gb() -> tuple[float, float]:
+    """(总内存, 当前可用) GB。读不到就给 (0, 0)，界面按「未知」处理。"""
+    try:
+        values = {}
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            key, _, rest = line.partition(":")
+            values[key] = float(rest.strip().split()[0]) / (1024 * 1024)
+        return round(values.get("MemTotal", 0.0), 1), round(values.get("MemAvailable", 0.0), 1)
+    except (OSError, ValueError, IndexError):
+        return 0.0, 0.0
+
+
+def suggest_asr_workers(settings: Settings) -> dict:
+    """按「可用内存 / 单个模型峰值」给一个转写并发建议。
+
+    单路峰值取实测值（small ≈1.0G，medium ≈2.4G，large-v3 ≈4.8G），
+    再留 1.5G 给系统、网页和抽音频，剩下的才拿去开转写。
+    """
+    total, available = _memory_gb()
+    per = MODEL_MEMORY_GB.get(settings.whisper_model, 2.4)
+    if available <= 0:
+        return {"mem_total_gb": total, "mem_available_gb": 0.0,
+                "per_worker_gb": per, "suggested_asr_workers": 0,
+                "suggested_note": "读不到内存信息，按经验自己填：8G 机器开 2 路比较稳"}
+    usable = max(0.0, available - 1.5)
+    suggested = max(1, min(4, int(usable // per)))
+    note = (f"可用 {available:.1f}G，{settings.whisper_model} 单路约 {per:.1f}G，"
+            f"建议转写并发 {suggested} 路")
+    if suggested < settings.asr_workers:
+        note += f"；当前填了 {settings.asr_workers} 路，可能被系统 OOM 杀掉"
+    return {"mem_total_gb": total, "mem_available_gb": available,
+            "per_worker_gb": per, "suggested_asr_workers": suggested,
+            "suggested_note": note}
+
+
 def device_summary(settings: Settings) -> dict:
-    """给界面用的一行话：转写固定用 CPU，这里是实际会用的线程数。"""
+    """给界面用的一行话：转写固定用 CPU，这里是实际会用的线程数 + 内存建议。"""
     return {
         "device": "cpu",
         "compute_type": "int8",
         "cpu_threads": asr.threads_for(settings.cpu_threads),
         "cpu_count": os.cpu_count() or 1,
+        **suggest_asr_workers(settings),
     }
 
 
@@ -669,7 +849,10 @@ def stats() -> dict:
         untimed = conn.execute(
             "SELECT COUNT(*) c FROM jobs WHERE status='pending' "
             "AND stage IN ('scrape','extract','asr') AND duration<=0").fetchone()["c"]
-        indexed = conn.execute("SELECT COUNT(*) c FROM media").fetchone()["c"]
+        indexed = conn.execute("SELECT COUNT(*) c FROM media WHERE status!='missing'").fetchone()["c"]
+        missing = conn.execute("SELECT COUNT(*) c FROM media WHERE status='missing'").fetchone()["c"]
+        awaiting_cleanup = conn.execute(
+            "SELECT COUNT(*) c FROM jobs WHERE status='removed'").fetchone()["c"]
     settings = load_settings()
 
     ratio = (row["d"] / row["a"]) if row and row["a"] > 0 else 0.0
@@ -684,7 +867,10 @@ def stats() -> dict:
         "skipped": by_status.get("skipped", 0),
         "running": by_status.get("running", 0),
         "pending": by_status.get("pending", 0),
+        "removed": by_status.get("removed", 0),
         "indexed_videos": indexed,
+        "missing_videos": missing,
+        "awaiting_cleanup": awaiting_cleanup,
         "by_stage": by_stage,
         # 刮削轮次分布：第 1 轮还有多少、第 2 轮还有多少……给 UI 和 AI 看进度
         "scrape_rounds": scrape_rounds,
@@ -697,7 +883,8 @@ def stats() -> dict:
         "chars_today": int(counter_get(f"chars:{today()}")),
         "daily_char_budget": settings.daily_char_budget,
         "chars_total": int(counter_get("translate.total_chars")),
-        "workers": {"extract": settings.extract_workers, "asr": settings.asr_workers,
+        "workers": {"scrape": getattr(settings, "scrape_workers", 2),
+                    "extract": settings.extract_workers, "asr": settings.asr_workers,
                     "translate": settings.translate_workers},
         "translate_api": {**limiter.snapshot(),
                           "last_error": last_translate_error["text"],

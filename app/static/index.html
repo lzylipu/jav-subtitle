@@ -243,8 +243,8 @@ pre.help{background:var(--field);border:1px solid var(--line);border-radius:16px
 }
 @media(max-width:760px){
   .shell{grid-template-columns:1fr}
-  .stack{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) minmax(0,1fr)}
-  aside{position:static;height:auto;margin:8px 8px 0;padding:10px}
+  .stack{grid-template-columns:minmax(0,1fr);grid-template-rows:none}
+  aside{position:static;flex:none;height:auto;margin:8px 8px 0;padding:10px}
   .brand{margin-bottom:10px}
   nav{flex-direction:row;overflow-x:auto;gap:4px;padding-bottom:2px}
   nav button{width:auto;white-space:nowrap;padding:7px 10px;display:flex;align-items:center;justify-content:center;text-align:center}
@@ -260,6 +260,12 @@ pre.help{background:var(--field);border:1px solid var(--line);border-radius:16px
   .aiGrid{grid-template-columns:1fr}
   /* 手机：表格不硬挤，改成横向滚动，别把「目录 / 状态」这些关键列直接藏掉 */
   table{min-width:680px}
+  /* 目录表默认 table-layout:fixed + 280px 最小宽，手机上会把「已完成/未处理/队列」压成省略号 */
+  #libView table{min-width:460px}
+  /* 手机：目录列表和任务列表固定在一个框里自己滚（约 30 行高），
+     2000 个目录/任务也不会把页面拉长到滑不到底 */
+  #libView .tablewrap,#jobsView .tablewrap{flex:none;overflow:auto;max-height:56vh}
+  #libView,#jobsView{min-height:0}
   .bar{gap:6px}
   .bar>.ghost,.bar>.primary{padding:8px 11px;font-size:13px}
   h2{font-size:16px}
@@ -370,6 +376,7 @@ pre.help{background:var(--field);border:1px solid var(--line);border-radius:16px
       <button class="primary" id="scan">扫描媒体</button>
       <button class="ghost" id="toggle">暂停队列</button>
       <button class="ghost" id="retryAll">重试全部失败</button>
+      <button class="ghost" id="purgeRemoved" title="源文件已删除的任务：连记录、音频、字幕一起清掉">删除已失效</button>
       <select id="statusFilter">
         <option value="">全部状态</option>
         <option value="pending">待处理</option>
@@ -377,6 +384,7 @@ pre.help{background:var(--field);border:1px solid var(--line);border-radius:16px
         <option value="done">完成</option>
         <option value="failed">失败</option>
         <option value="skipped">跳过</option>
+        <option value="removed">已失效（源文件没了）</option>
       </select>
       <select id="stageFilter">
         <option value="">全部阶段</option>
@@ -439,6 +447,8 @@ pre.help{background:var(--field);border:1px solid var(--line);border-radius:16px
         <label>断句间隔（秒）<input name="asr_split_gap" type="number" min="0.1" max="3" step="0.1" required><small>说话停顿超过这个长度就断一条。0.7 是正常换气</small></label>
         <label>单条最长秒数<input name="asr_max_cue_seconds" type="number" min="2" max="30" step="0.5" required><small>超了会在最近的句号处断开</small></label>
         <label>单条最多个字<input name="asr_max_cue_chars" type="number" min="10" max="120" required><small>默认 40：日语两行，每行约 20 字</small></label>
+        <label>转写并发<input name="asr_workers" type="number" min="1" max="8" step="1" required><small>同时转几部。内存不够会被 OOM 杀，看下面那行建议</small></label>
+        <label>抽音频并发<input name="extract_workers" type="number" min="1" max="8" step="1" required><small>同时从几部片里抽音频，基本不占内存</small></label>
         <div class="chkRow">
           <label class="check"><input name="asr_word_timestamps" type="checkbox">按词对齐时间轴（强烈建议开）</label>
           <label class="check"><input name="keep_japanese_srt" type="checkbox">把日文字幕另存一份到影片旁边</label>
@@ -525,6 +535,7 @@ pre.help{background:var(--field);border:1px solid var(--line);border-radius:16px
         <div class="subTitle">节奏与成本</div>
         <div class="trRow">
           <label>每批几条一起发<input name="translation_batch_size" type="number" min="1" max="200" required><small>默认 40，条数对不上自动拆小重发</small></label>
+          <label>翻译并发<input name="translate_workers" type="number" min="1" max="8" step="1" required><small>同时翻几部。上游限流由下面的闸门统一兜底</small></label>
           <label>每天最多翻多少字（0 = 不限）<input name="daily_char_budget" type="number" min="0" required></label>
           <label class="check"><input name="tm_enabled" type="checkbox">记住翻过的台词，重复不再花钱</label>
         </div>
@@ -547,6 +558,7 @@ pre.help{background:var(--field);border:1px solid var(--line);border-radius:16px
           </span>
           <small>超了留到下一轮，一小时后恢复</small>
         </label>
+        <label>刮削并发<input name="scrape_workers" type="number" min="1" max="4" step="1" required><small>同时刮几部。站点限流由上面的「间隔 + 每小时上限」统一兜底，默认 2</small></label>
         <label>最多刮几轮
           <input name="scrape_rounds" type="number" min="1" max="10" step="1" required>
           <small>每轮全库刮一遍；轮数用完还空手才去转写</small>
@@ -617,6 +629,7 @@ pre.help{background:var(--field);border:1px solid var(--line);border-radius:16px
       </label>
       <div class="cleanGrid">
         <label class="check"><input type="checkbox" name="item" value="jobs" checked>任务记录<span class="cdesc">队列里的排队/完成/失败记录和它们的日志</span></label>
+        <label class="check"><input type="checkbox" name="item" value="orphans">已删除文件的记录<span class="cdesc">源文件已经不在的索引 + 任务 + 音频 + 字幕，一键清干净</span></label>
         <label class="check"><input type="checkbox" name="item" value="index">媒体索引<span class="cdesc">扫描出来的文件清单，删了重新扫描就回来</span></label>
         <label class="check"><input type="checkbox" name="item" value="subtitles">已生成的字幕<span class="cdesc">只删 <span class="mono">.ja.srt</span> 和 <span class="mono">.zh-CN.srt</span></span></label>
         <label class="check"><input type="checkbox" name="item" value="work">临时工作文件<span class="cdesc">半成品日文字幕</span></label>
@@ -680,8 +693,8 @@ function fmtDuration(sec) {
   return (sec / 86400).toFixed(1) + ' 天';
 }
 
-const statusClass = s => ({running:'b-run', done:'b-done', skipped:'b-skip', failed:'b-fail', pending:'b-pend'}[s] || 'b-pend');
-const statusText = s => ({running:'处理中', done:'完成', skipped:'跳过', failed:'失败', pending:'待处理'}[s] || s);
+const statusClass = s => ({running:'b-run', done:'b-done', skipped:'b-skip', failed:'b-fail', pending:'b-pend', removed:'b-fail'}[s] || 'b-pend');
+const statusText = s => ({running:'处理中', done:'完成', skipped:'跳过', failed:'失败', pending:'待处理', removed:'已失效'}[s] || s);
 const stageText = s => ({scrape:'刮削', extract:'抽音频', asr:'转写', translate:'翻译', done:'已完成', failed:'失败'}[s] || s);
 
 async function refreshStats() {
@@ -737,7 +750,8 @@ async function refreshJobs() {
         <td class="msg"><span class="ellip" title="${esc(msg)}">${esc(msg)}</span></td>
         <td class="act">
           <button class="ghost mini" onclick="showLog(${j.id})">记录</button>
-          ${j.status === 'failed' ? `<button class="mini" onclick="retry(${j.id})">重试</button>` : ''}
+          ${j.status === 'failed' || j.status === 'removed' ? `<button class="mini" onclick="retry(${j.id})">重试</button>` : ''}
+          <button class="ghost mini" onclick="delJob(${j.id})" title="删任务，连带删掉它产出的音频和字幕">删除</button>
         </td></tr>`;
     }).join('') || '<tr><td class="empty" colspan="5">暂无任务，先到「媒体库」选目录加入队列</td></tr>';
     const pages = Math.max(1, Math.ceil(data.total / state.size));
@@ -753,14 +767,15 @@ async function loadLibrary(path) {
     const lib = await api('/api/library?path=' + encodeURIComponent(path || ''));
     state.libPath = lib.path; state.libRoot = lib.root;
     $('crumb').innerHTML = crumbHtml(lib);
-    $('libInfo').textContent = `本层直属视频 ${lib.self.direct} 部 · 含子目录共 ${lib.self.videos} 部 · 已完成 ${lib.self.done} · 未处理 ${lib.self.new}`;
+    $('libInfo').textContent = `本层直属视频 ${lib.self.direct} 部 · 含子目录共 ${lib.self.videos} 部 · 已完成 ${lib.self.done} · 未处理 ${lib.self.new}` +
+      (lib.self.missing ? ` · 已删除文件 ${lib.self.missing}` : '');
     $('libRows').innerHTML = lib.children.map(c => `<tr class="dir">
         <td><input type="checkbox" class="pick" data-path="${esc(c.path)}"></td>
         <td class="path"><a href="#" onclick="enterDir('${esc(c.path)}');return false">${esc(c.name)}</a></td>
         <td class="num">${c.videos}</td>
         <td class="num">${c.done}</td>
-        <td class="num"><span class="badge b-new">${c.new}</span></td>
-        <td class="num">${c.pending + c.running}</td>
+        <td class="num"><span class="badge b-new">${c.new}</span>${c.missing ? ` <span class="badge b-fail" title="源文件已删除，索引还在">${c.missing} 失效</span>` : ''}</td>
+        <td class="num">${c.pending + c.running}${c.removed ? ` <span class="badge b-fail" title="源文件已删除的任务">${c.removed}</span>` : ''}</td>
       </tr>`).join('') || `<tr><td class="empty" colspan="6">这个目录下没有已索引的视频。先点「重新索引」。</td></tr>`;
     $('checkAll').checked = false;
     $('enqueueSel').disabled = true;
@@ -800,6 +815,14 @@ async function retry(id) {
   try { await api(`/api/jobs/${id}/retry`, 'POST'); toast(`任务 ${id} 已重新排队`); refresh(); }
   catch (e) { toast('重试失败：' + e.message, 'err'); }
 }
+async function delJob(id) {
+  if (!confirm(`删除任务 ${id}？\n会一起删掉它抽出来的音频和生成的 .srt 字幕，原视频不动。`)) return;
+  try {
+    const r = await api(`/api/jobs/${id}`, 'DELETE');
+    toast(`已删任务，清掉 ${r.files} 个文件`);
+    refresh();
+  } catch (e) { toast('删除失败：' + e.message, 'err'); }
+}
 
 async function loadSettings() {
   const data = await api('/api/settings');
@@ -819,6 +842,8 @@ async function loadDevice() {
     const d = await api('/api/device');
     line.innerHTML = `<b>固定使用 CPU，精度 int8</b> ｜ 线程 ${d.cpu_threads}` +
       (d.cpu_count ? ` ｜ 机器 ${d.cpu_count} 线程` : '') +
+      (d.mem_available_gb ? ` ｜ 内存 ${d.mem_available_gb}G 可用 / ${d.mem_total_gb}G` : '') +
+      (d.suggested_note ? `<br><b>${d.suggested_note}</b>` : '') +
       `<br><span style="opacity:.75">本程序固定用 CPU 跑，不做显卡加速：` +
       `Intel 核显 / AMD 核显都不被转写引擎支持，装了也用不上。</span>`;
   } catch (e) {
@@ -929,17 +954,29 @@ $('enqueueSel').onclick = async () => {
   const picks = [...document.querySelectorAll('.pick')].filter(el => el.checked).map(el => el.dataset.path);
   const targets = picks.length ? picks : [state.libPath];
   const limit = Number($('limitN').value || 0);
-  let total = 0;
+  const sum = {queued: 0, already: 0, done: 0, no_file: 0, by_stage: {}};
   const btn = $('enqueueSel');
   try {
     await withBusy(btn, '入队中…', async () => {
       for (const p of targets) {
         const r = await api('/api/enqueue', 'POST', {path: p, force: true, limit});
-        total += r.queued;
+        sum.queued += r.queued || 0;
+        sum.already += r.already || 0;
+        sum.done += r.done || 0;
+        sum.no_file += r.no_file || 0;
+        for (const [k, v] of Object.entries(r.by_stage || {})) sum.by_stage[k] = (sum.by_stage[k] || 0) + v;
       }
     });
-    if (total > 0) toast(`已入队 ${total} 部，队列会一部一部往下跑`);
-    else toast('这些目录里的视频都已在队列中，没有新增', 'info');
+    const parts = [];
+    if (sum.queued) {
+      const st = Object.entries(sum.by_stage).map(([k, v]) => `${stageText(k)} ${v}`).join(' / ');
+      parts.push(`新入队 ${sum.queued} 部${st ? `（${st}）` : ''}`);
+    }
+    if (sum.already) parts.push(`已在队列 ${sum.already}`);
+    if (sum.done) parts.push(`已有字幕跳过 ${sum.done}`);
+    if (sum.no_file) parts.push(`文件不在 ${sum.no_file}`);
+    toast(parts.length ? parts.join('，') : '这些目录里的视频都已在队列中，没有新增',
+          sum.queued ? 'ok' : 'info');
     loadLibrary(state.libPath);
     refreshStats();
   } catch (e) { toast('入队失败：' + e.message, 'err'); }
@@ -956,9 +993,22 @@ $('reindex').onclick = async () => {
 $('scan').onclick = async () => {
   try {
     const r = await withBusy($('scan'), '索引中…', () => api('/api/scan', 'POST'));
-    toast(`索引完成：新发现 ${r.discovered} 部，更新 ${r.updated} 部`);
+    toast(`索引完成：新发现 ${r.discovered} 部，更新 ${r.updated} 部` +
+          (r.missing ? `，标为已删除 ${r.missing} 部` : ''));
     refresh();
   } catch (e) { toast('索引失败：' + e.message, 'err'); }
+};
+$('purgeRemoved').onclick = async () => {
+  let n = 0;
+  try { n = (await api('/api/stats')).removed || 0; } catch (e) {}
+  if (!n) { toast('没有已失效的任务记录', 'info'); return; }
+  if (!confirm(`清掉 ${n} 条已失效任务？\n会一起删掉它们的日志、抽出来的音频和 .srt 字幕。原视频不动。`)) return;
+  try {
+    const r = await withBusy($('purgeRemoved'), '清理中…',
+      () => api('/api/jobs/delete', 'POST', {status: 'removed', subtitles: true, audio: true}));
+    toast(`已清 ${r.count} 条任务，删掉 ${r.files} 个文件`);
+    refresh();
+  } catch (e) { toast('清理失败：' + e.message, 'err'); }
 };
 $('toggle').onclick = async () => {
   try {
@@ -1028,6 +1078,8 @@ function describeClean(r) {
   if (it.jobs) parts.push(`任务记录 ${it.jobs.count} 条` +
     (Object.keys(it.jobs.by_status || {}).length ? `（${Object.entries(it.jobs.by_status).map(([k, v]) => `${statusText(k)} ${v}`).join('、')}）` : ''));
   if (it.index) parts.push(`媒体索引 ${it.index.count} 条`);
+  if (it.orphans) parts.push(`已删除文件 ${it.orphans.videos} 部 / 任务 ${it.orphans.jobs} 条 / ` +
+    `文件 ${it.orphans.files} 个 / ${fmtBytes(it.orphans.bytes)}`);
   if (it.subtitles) parts.push(`字幕 ${it.subtitles.count} 个 / ${fmtBytes(it.subtitles.bytes)}`);
   if (it.work) parts.push(`临时文件 ${it.work.count} 个 / ${fmtBytes(it.work.bytes)}`);
   if (it.audio) parts.push(`音频 ${it.audio.count} 个 / ${fmtBytes(it.audio.bytes)}`);
