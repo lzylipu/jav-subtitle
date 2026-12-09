@@ -168,6 +168,9 @@ input[type=checkbox]{width:16px;height:16px;flex:none;accent-color:var(--accent)
 .banner{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;
   padding:9px 12px;border:1px solid rgba(255,159,10,.45);border-radius:14px;
   background:rgba(255,159,10,.16);color:#7a4b00;font-size:13px;flex:none}
+/* hidden 属性只是 UA 样式里的 display:none，上面 .banner 指定了 display:flex 就会盖掉它 ——
+   于是口令改完了横幅还在。这条必须留着，否则「改完自动消失」就是个摆设。 */
+.banner[hidden]{display:none !important}
 :root[data-theme="dark"] .banner{background:rgba(255,159,10,.14);border-color:rgba(255,159,10,.4);color:#ffd27a}
 .banner button{flex:none}
 .toast{pointer-events:auto;display:flex;gap:9px;align-items:flex-start;background:var(--glass);border:1px solid var(--line);border-left:4px solid var(--ok);border-radius:14px;padding:11px 14px;font-size:13px;line-height:1.45;backdrop-filter:blur(24px) saturate(160%);box-shadow:var(--shadow);animation:toastin .18s ease-out;color:var(--ink)}
@@ -364,7 +367,7 @@ pre.help{background:var(--field);border:1px solid var(--line);border-radius:16px
 </aside>
 <main>
   <div id="defaultPwdBanner" class="banner" hidden>
-    <span>当前还是默认口令 <b>admin</b>，局域网里谁都能进。</span>
+    <span>当前还是默认口令 <b>admin</b>，局域网里谁都能进。改完这条会自己消失。</span>
     <button type="button" class="mini" id="bannerFix">去改口令</button>
   </div>
   <div class="stats" id="tags"></div>

@@ -79,6 +79,15 @@ class ChangeCredentialTests(AccountBase):
         self.assertEqual(r.status_code, 200, r.text)
         self.assertEqual(main.web_credentials()[1], "brand-new-pass-9")
 
+    def test_default_password_flag_clears_after_change(self):
+        """改完口令，/api/account 必须回 default_password=false，横幅才会自己消失"""
+        self.login()
+        self.assertIs(self.client.get("/api/account").json()["default_password"], True)
+        self.client.post("/api/account", json={"username": self.user,
+                                               "password": "brand-new-pass-9"})
+        self.login(password="brand-new-pass-9")
+        self.assertIs(self.client.get("/api/account").json()["default_password"], False)
+
     def test_change_password_without_old_password(self):
         # 页面上只留「用户名 + 新口令」两栏，不带旧口令也能改
         self.login()

@@ -99,6 +99,13 @@ class ShellFillsWidthTest(unittest.TestCase):
         # 不许再退回左右分栏
         self.assertNotIn("grid-template-columns:minmax(0,1fr) minmax(0,2fr)", page)
 
+    def test_default_password_banner_can_actually_hide(self):
+        """横幅用了 display:flex，hidden 属性会被 CSS 盖住 —— 改完口令也消失不了。
+        必须有一条 .banner[hidden]{display:none} 兜着。"""
+        page = html()
+        self.assertIn('<div id="defaultPwdBanner" class="banner" hidden>', page)
+        self.assertIn(".banner[hidden]{display:none", page)
+
     def test_account_fields_sit_on_one_row(self):
         """用户名 + 新口令就几个字符，必须并排一行，不许各自拉满整宽占两行"""
         css = html()
