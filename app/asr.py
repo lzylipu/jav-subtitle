@@ -306,12 +306,14 @@ def _run_engine(model: Any, batched: Any, path: Path, kwargs: dict[str, Any],
                 batch_size: int):
     """按配置调用整轨或批推理引擎。
 
-    推理全程串行：并发 ASR worker 会同时持有两份模型，3GB 主机上直接 OOM。
+    注意：faster-whisper 的 transcribe() 返回的是**生成器**，真正的解码/推理
+    发生在 for 循环里，不在调用这一行。所以推理锁必须由「消费生成器」的一方
+    持有（_collect_words / 非词级分支），不能在这里 with 一下就返回生成器——
+    那样两个 ASR worker 会同时解码，16G 机器两路就把内存打满。
     """
-    with _ASR_INFERENCE_LOCK:
-        if batched is not None and batch_size > 1:
-            return batched.transcribe(str(path), batch_size=batch_size, **kwargs)
-        return model.transcribe(str(path), **kwargs)
+    if batched is not None and batch_size > 1:
+        return batched.transcribe(str(path), batch_size=batch_size, **kwargs)
+    return model.transcribe(str(path), **kwargs)
 
 
 def _collect_words(segments: Iterable[Any], offset: float = 0.0,
@@ -323,25 +325,27 @@ def _collect_words(segments: Iterable[Any], offset: float = 0.0,
     整条时间轴时就夹掉，否则字幕会跑到片尾之后。
     """
     words: list[dict[str, Any]] = []
-    for segment in segments:
-        for word in (getattr(segment, "words", None) or []):
-            token = (word.word or "").strip()
-            if not token:
-                continue
-            start = float(word.start) + offset
-            end = float(word.end) + offset
-            if limit is not None:
-                if start >= limit - 0.01:
+    # 生成器在这里才真正跑推理，锁必须包住整个迭代过程，否则两路 ASR 会同时解码。
+    with _ASR_INFERENCE_LOCK:
+        for segment in segments:
+            for word in (getattr(segment, "words", None) or []):
+                token = (word.word or "").strip()
+                if not token:
                     continue
-                end = min(end, limit)
-            if end <= start:
-                continue
-            words.append({
-                "start": start,
-                "end": end,
-                "text": token,
-                "prob": float(getattr(word, "probability", 1.0)),
-            })
+                start = float(word.start) + offset
+                end = float(word.end) + offset
+                if limit is not None:
+                    if start >= limit - 0.01:
+                        continue
+                    end = min(end, limit)
+                if end <= start:
+                    continue
+                words.append({
+                    "start": start,
+                    "end": end,
+                    "text": token,
+                    "prob": float(getattr(word, "probability", 1.0)),
+                })
     return words
 
 
@@ -613,13 +617,14 @@ def transcribe_audio(
             language_out = getattr(info, "language", "") or ""
             duration = float(getattr(info, "duration", 0) or duration or 0)
             result = []
-            for segment in segments:
-                text = segment.text.strip()
-                if text:
-                    result.append({"start": float(segment.start), "end": float(segment.end),
-                                   "text": text})
-                if progress and duration:
-                    progress(min(float(segment.end) / duration, 1.0), text)
+            with _ASR_INFERENCE_LOCK:
+                for segment in segments:
+                    text = segment.text.strip()
+                    if text:
+                        result.append({"start": float(segment.start), "end": float(segment.end),
+                                       "text": text})
+                    if progress and duration:
+                        progress(min(float(segment.end) / duration, 1.0), text)
     finally:
         if tmpdir is not None:
             shutil.rmtree(tmpdir, ignore_errors=True)

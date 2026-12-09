@@ -90,10 +90,14 @@ class ShellFillsWidthTest(unittest.TestCase):
         self.assertIn('<th class="act">操作</th>', page)
         self.assertIn('<td class="act">', page)
 
-    def test_stack_is_one_to_two(self):
-        """媒体库 : 任务 = 1 : 2"""
-        self.assertIn(".stack{flex:1 1 auto;min-height:0;display:grid;"
-                      "grid-template-columns:minmax(0,1fr) minmax(0,2fr)", html())
+    def test_stack_is_one_page_two_blocks(self):
+        """任务页只有一栏：媒体库在上（固定高度、自己滚），任务在下吃掉剩余高度"""
+        page = html()
+        self.assertIn(".stack{flex:1 1 auto;min-height:0;display:flex;flex-direction:column", page)
+        self.assertIn("#libView{flex:0 0 auto;height:clamp(", page)
+        self.assertIn("#jobsView{flex:1 1 auto;min-height:0}", page)
+        # 不许再退回左右分栏
+        self.assertNotIn("grid-template-columns:minmax(0,1fr) minmax(0,2fr)", page)
 
     def test_account_fields_sit_on_one_row(self):
         """用户名 + 新口令就几个字符，必须并排一行，不许各自拉满整宽占两行"""

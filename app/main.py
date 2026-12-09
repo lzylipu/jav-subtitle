@@ -14,7 +14,7 @@ import os
 import secrets
 import time
 from contextlib import asynccontextmanager
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -43,6 +43,10 @@ STATIC_DIR = Path(__file__).parent / "static"
 # 不需要登录就能访问的路径：登录页本身、登录/退出接口、图标（登录页也要显示 logo）
 ANON_PATHS = ("/login", "/api/login", "/api/logout",
               "/static/logo.png", "/static/favicon.png", "/static/apple-touch-icon.png")
+# 壁纸和玻璃库也必须在登录页取到：登录页本身就是它们的第一屏，
+# 漏进白名单的话 303 跳登录 → 背景图裂图，只剩一块灰底（v3.12 就是这样）
+ANON_STATIC = ("macos-sequoia-16x9.jpg", "wallpaper-light.jpg", "wallpaper-dark.jpg",
+               "liquidglass.js", "glass-init.js")
 
 
 class NeedLogin(HTTPException):
@@ -176,7 +180,9 @@ def web_credentials() -> tuple[str, str]:
         return _web_auth
 
     user = env_user or "admin"
-    password = secrets.token_urlsafe(12)
+    # 首次安装默认 admin / admin，登录后由页面顶部横幅提醒去改。
+    # 现有实例已经有 account.json，不会走到这里，口令保持原样。
+    password = "admin"
     try:
         _write_account_file(ACCOUNT_FILE, user, password)
         source = "new"
@@ -194,8 +200,12 @@ def account_locked_reason() -> str:
     return ""
 
 
-def update_credentials(username: str, password: str) -> None:
-    """改账号口令。写完立刻生效：旧 cookie 因为签名密钥变了会全部失效。"""
+def update_credentials(username: str, password: str, *, keep_existing: bool = False) -> None:
+    """改账号口令。写完立刻生效：旧 cookie 因为签名密钥变了会全部失效。
+
+    keep_existing=True 表示「只改用户名、口令原样保留」：这时不校验口令长度，
+    否则首次安装的默认 admin（5 位）会连用户名都改不了。
+    """
     global _web_auth, _web_auth_source
     locked = account_locked_reason()
     if locked:
@@ -205,7 +215,7 @@ def update_credentials(username: str, password: str) -> None:
         raise ValueError(f"用户名至少 {MIN_USERNAME_LEN} 个字符")
     if any(c.isspace() for c in user):
         raise ValueError("用户名里不能有空格")
-    if len(password or "") < MIN_PASSWORD_LEN:
+    if not keep_existing and len(password or "") < MIN_PASSWORD_LEN:
         raise ValueError(f"口令至少 {MIN_PASSWORD_LEN} 个字符")
     try:
         _write_account_file(ACCOUNT_FILE, user, password)
@@ -267,7 +277,10 @@ def authorized(request: Request,
                credentials: HTTPBasicCredentials | None = Depends(security)) -> None:
     """Cookie 会话、Bearer token、Basic 任一通过即可。只读 token 不能改状态。"""
     url = getattr(request, "url", None)
-    if getattr(url, "path", "") in ANON_PATHS:
+    path = getattr(url, "path", "")
+    if path in ANON_PATHS:
+        return
+    if path.startswith("/static/") and path[len("/static/"):] in ANON_STATIC:
         return
 
     settings = load_settings()
@@ -336,12 +349,9 @@ async def lifespan(app: FastAPI):
     if source == "new":
         bar = "=" * 66
         print(f"\n{bar}\n"
-              f"  首次启动，已自动生成 Web 登录口令（以后重启不变）\n"
-              f"  用户名：{user}\n"
-              f"  密  码：{password}\n"
+              f"  首次启动：默认登录账号 admin / admin\n"
               f"  已写入：{ACCOUNT_FILE}（权限 600）\n"
-              f"  想换口令：登录后在「设置 → 登录账号」里改；"
-              f"也可设 WEB_PASSWORD 环境变量后重启\n"
+              f"  请登录后在「设置 → 登录账号」里改掉默认口令\n"
               f"{bar}\n", flush=True)
     elif source == "memory":
         print(f"\n[警告] 数据目录不可写，本次登录口令仅存在于内存：\n"
@@ -383,13 +393,14 @@ class AccountBody(BaseModel):
 @app.get("/api/account")
 def get_account():
     """当前登录账号。口令永远不回传，只说从哪来、能不能改。"""
-    user, _ = web_credentials()
+    user, password = web_credentials()
     return {
         "username": user,
         "source": web_password_source(),
         "locked_reason": account_locked_reason(),
         "editable": not account_locked_reason(),
         "min_password_len": MIN_PASSWORD_LEN,
+        "default_password": password == "admin",
     }
 
 
@@ -406,10 +417,11 @@ def set_account(body: AccountBody, request: Request):
         raise HTTPException(400, "当前口令不对")
     target_user = (body.username or "").strip() or user
     target_pass = body.password or ""
-    if not target_pass:
+    keep_existing = not target_pass
+    if keep_existing:
         target_pass = password       # 只改用户名时口令保持不动
     try:
-        update_credentials(target_user, target_pass)
+        update_credentials(target_user, target_pass, keep_existing=keep_existing)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     response = JSONResponse({"ok": True, "username": target_user,
@@ -435,7 +447,8 @@ _ICONS = {"logo.png": "logo.png", "favicon.png": "favicon.png",
           "apple-touch-icon.png": "apple-touch-icon.png"}
 # 液态玻璃外壳要用的两个前端资源 + 壁纸（登录页和后台都要取，同样不走鉴权）。
 # 白名单而不是整目录 StaticFiles：避免把 app/static 下任何东西都暴露出去。
-_ASSETS = {"wallpaper-light.jpg": 86400, "wallpaper-dark.jpg": 86400,
+_ASSETS = {"macos-sequoia-16x9.jpg": 86400,
+           "wallpaper-light.jpg": 86400, "wallpaper-dark.jpg": 86400,
            "liquidglass.js": 600, "glass-init.js": 60}
 
 
@@ -569,7 +582,11 @@ def get_settings_defaults():
 @app.put("/api/settings")
 def set_settings(patch: SettingsPatch):
     current = load_settings()
-    data = current.safe_dict()
+    # 必须从「库里真实的明文配置」出发，不能用 safe_dict()：
+    # safe_dict() 会把已保存的 openai/google key 变成 ********，随后
+    # Settings.from_dict() 又把 ******** 当空值，结果用户只改一个并发，
+    # 保存时就把原来的 key 抹掉了（线上真丢过）。
+    data = asdict(current)
     changes = patch.model_dump(exclude_none=True)
     secret_fields = ("openai_api_key", "google_api_key", "deepl_api_key",
                      "subdl_api_key", "opensubtitles_api_key")
@@ -821,21 +838,31 @@ def bump(job_id: int, body: PriorityBody):
 
 
 @app.post("/api/queue/pause")
+@app.post("/api/queue/stop")
 def pause(body: PauseBody | None = None):
     pipeline.pause((body.reason if body else "") or "手动暂停")
-    return {"paused": True, "reason": pipeline.pause_info["reason"]}
+    return {"paused": True, "reason": pipeline.pause_info["reason"], "aborting": pipeline.aborting()}
 
 
 @app.post("/api/queue/resume")
+@app.post("/api/queue/start")
 def resume():
     pipeline.resume()
-    return {"paused": False}
+    return {"paused": False, "aborting": False}
+
+
+@app.post("/api/queue/terminate")
+def terminate():
+    """停止领取新任务，并让正在跑的转写/翻译在下一个检查点退出。"""
+    pipeline.terminate()
+    return {"paused": True, "aborting": True, "reason": pipeline.pause_info["reason"]}
 
 
 @app.get("/api/queue")
 def queue_status():
     return {"paused": pipeline.pause_event.is_set(),
             "reason": pipeline.pause_info["reason"],
+            "aborting": pipeline.aborting(),
             "blocked": pipeline.blocked(),
             "translate_api": limiter.snapshot()}
 
@@ -1149,4 +1176,4 @@ def health():
             conn.execute("SELECT 1").fetchone()
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(503, f"数据库不可用: {exc}") from exc
-    return {"ok": True, "version": "3.12.0"}
+    return {"ok": True, "version": "3.13.0"}

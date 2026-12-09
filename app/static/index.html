@@ -7,8 +7,8 @@
 <link rel="icon" type="image/png" href="/static/favicon.png">
 <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
 <style>
-:root{color-scheme:light;--ink:#1d1d1f;--muted:rgba(26,26,30,.88);--line:rgba(255,255,255,.55);--accent:#4299e1;--accent-ink:#fff;--ok:#34c759;--bad:#ff3b30;--warn:#ff9f0a;--glass:rgba(255,255,255,.46);--fill:rgba(255,255,255,.34);--field:rgba(255,255,255,.62);--stage:#edf2f7;--glow:linear-gradient(140deg,#a0aec0 0%,#cbd5e0 45%,#edf2f7 100%);--shadow:0 24px 64px -16px rgba(0,0,0,.28)}
-:root[data-theme="dark"]{color-scheme:dark;--ink:#f5f5f7;--muted:rgba(235,235,245,.74);--line:rgba(255,255,255,.2);--glass:rgba(22,27,36,.68);--fill:rgba(255,255,255,.06);--field:rgba(0,0,0,.28);--stage:#0b1220;--glow:linear-gradient(140deg,#1a365d 0%,#2a4365 45%,#1a202c 100%);--shadow:0 24px 64px -16px rgba(0,0,0,.6)}
+:root{color-scheme:light;--ink:#1d1d1f;--muted:rgba(26,26,30,.88);--line:rgba(255,255,255,.72);--accent:#4299e1;--accent-ink:#fff;--ok:#34c759;--bad:#ff3b30;--warn:#ff9f0a;--glass:rgba(255,255,255,.62);--fill:rgba(255,255,255,.46);--field:rgba(255,255,255,.74);--stage:#edf2f7;--glow:linear-gradient(140deg,#a0aec0 0%,#cbd5e0 45%,#edf2f7 100%);--shadow:0 24px 64px -16px rgba(0,0,0,.28);--bg-filter:saturate(1.02) brightness(.92);--bg-tint:linear-gradient(155deg,rgba(8,16,12,.06),rgba(10,18,14,.14) 50%,rgba(6,12,8,.20));--stage-underlay:#0d1a12}
+:root[data-theme="dark"]{color-scheme:dark;--ink:#f5f5f7;--muted:rgba(235,235,245,.74);--line:rgba(255,255,255,.2);--glass:rgba(22,27,36,.68);--fill:rgba(255,255,255,.06);--field:rgba(0,0,0,.28);--stage:#0b1220;--glow:linear-gradient(140deg,#1a365d 0%,#2a4365 45%,#1a202c 100%);--shadow:0 24px 64px -16px rgba(0,0,0,.6);--bg-filter:saturate(.72) brightness(.42);--bg-tint:linear-gradient(155deg,rgba(4,10,8,.30),rgba(6,10,18,.40) 50%,rgba(2,6,10,.52));--stage-underlay:#050a0e}
 *{box-sizing:border-box}
 body{margin:0;color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Noto Sans SC",sans-serif;background:transparent;min-height:100vh}
 html{background:var(--stage-underlay,#dfe7ef)}
@@ -21,10 +21,10 @@ html{background:var(--stage-underlay,#dfe7ef)}
 .liquid-stage{position:fixed;inset:0;z-index:0;overflow:hidden;pointer-events:none;background:#e7edf5}
 :root[data-theme="dark"] .liquid-stage{background:#05080e}
 /* 壁纸必须是 <img>：库按 root 里的图做折射采样，CSS 渐变/遮罩采样不到。
-   明暗两张图是**同一张壁纸烘焙好的**（浅色=白洗提亮，暗色=压暗偏冷），
-   不是 CSS filter —— 库只把 filter 画进采样，DOM 上那层半透明白罩它看不见，
-   结果就是"玻璃比背景更蓝"的割裂。所以色调直接烘进图里，换图=换主题。 */
-.stage-bg{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:-1}
+   这里不再维护明暗两张烘焙图：统一用电视装包那张 macOS Sequoia，
+   亮/暗只改 --bg-filter 与 --bg-tint（和电视装包同一套参数），换图不用重新做两张。 */
+.stage-bg{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:-1;filter:var(--bg-filter);transition:filter .45s ease}
+.liquid-stage::before{content:"";position:absolute;inset:0;background:var(--bg-tint);transition:background .45s ease}
 .glass-layer{position:absolute;left:0;top:0;width:0;height:0;pointer-events:none;z-index:1}
 /* 库给玻璃层铺一块各边外扩 20px 的 canvas（SHADOW_PAD），那是投影边距；
    用 clip-path 裁在元素自身 —— 玻璃层必须是 root 的直接子元素，包 div 会让库直接跳过。 */
@@ -47,10 +47,10 @@ aside{margin:12px;padding:16px 12px;border-radius:22px;background:var(--glass);b
 .foot button{width:100%;background:var(--fill);border:1px solid var(--line);color:var(--ink);font-size:13px;border-radius:12px;padding:9px 10px;display:flex;align-items:center;justify-content:center;gap:8px}
 .foot button:hover{background:var(--field);color:var(--bad)}
 /* 导航：按钮框满宽（别缩），图标列固定在同一位置，
-   文字块宽度 = 最长项"库与任务"(4 字)，短项在这 4 字宽里居中。 */
+   文字块宽度按最长项两字「任务/日志/设置」留 2.6em，短项在这块里居中。 */
 nav{display:flex;flex-direction:column;gap:2px}
 nav button{display:flex;align-items:center;justify-content:center;gap:9px;width:100%;background:transparent;color:var(--ink);border:0;border-radius:10px;padding:9px 8px;margin:0;cursor:pointer;font:inherit}
-nav button span{width:4em;text-align:center;flex:none}
+nav button span{width:2.6em;text-align:center;flex:none}
 nav button svg{width:18px;height:18px;flex:none;fill:currentColor;opacity:.72}
 nav button.on{background:var(--accent);color:#fff}
 nav button.on svg{opacity:1}
@@ -60,7 +60,20 @@ main{padding:12px 16px 16px 12px;min-width:0;display:flex;flex-direction:column;
 .pane{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;background:var(--glass);border:1px solid var(--line);border-radius:22px;padding:18px;backdrop-filter:blur(28px) saturate(160%);box-shadow:var(--shadow)}
 .pane[hidden]{display:none}
 #libView,#jobsView{flex:1 1 auto;min-height:0;overflow:hidden}
-.stack{flex:1 1 auto;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);grid-template-rows:minmax(0,1fr);gap:12px}
+/* 任务页只有一个页签：上面是媒体库（固定高度、自己滚），下面是任务列表（吃掉剩余高度）。
+   两块共用一页，不再左右分栏 —— 左边目录表在 13 寸屏上永远是挤的 */
+.stack{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;gap:12px}
+#libView{flex:0 0 auto;height:clamp(240px,38vh,320px)}
+/* 标题和说明同一行（.paneHead），少占一行高度 */
+.paneHead{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:6px}
+.paneHead h2{margin:0}
+.paneHead .hint{flex:1 1 auto;min-width:0}
+/* 媒体库这一块高度是固定的：标题/说明/工具栏/路径各占一行，剩下的才给表格。
+   工具栏和路径的上下留白压到 8px，不然 900px 高的屏上表格只剩表头 */
+#libView .bar{margin:8px 0}
+#libView .crumb{margin-bottom:6px}
+#libView h2{margin-bottom:2px}
+#jobsView{flex:1 1 auto;min-height:0}
 .stack .pane{flex:1 1 auto;min-height:0}
 #setView .pane, #logView{min-height:0}
 .lvl{font-size:11px;font-weight:600;padding:2px 8px;border-radius:999px;white-space:nowrap}
@@ -152,6 +165,11 @@ input[type=checkbox]{width:16px;height:16px;flex:none;accent-color:var(--accent)
 :root[data-theme="dark"] legend, :root[data-theme="dark"] .fsTitle{color:#fff}
 :root[data-theme="dark"] label{color:rgba(235,235,245,.72)}
 #toasts{position:fixed;right:20px;bottom:20px;z-index:60;display:flex;flex-direction:column;gap:8px;max-width:min(400px,calc(100vw - 40px));pointer-events:none}
+.banner{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;
+  padding:9px 12px;border:1px solid rgba(255,159,10,.45);border-radius:14px;
+  background:rgba(255,159,10,.16);color:#7a4b00;font-size:13px;flex:none}
+:root[data-theme="dark"] .banner{background:rgba(255,159,10,.14);border-color:rgba(255,159,10,.4);color:#ffd27a}
+.banner button{flex:none}
 .toast{pointer-events:auto;display:flex;gap:9px;align-items:flex-start;background:var(--glass);border:1px solid var(--line);border-left:4px solid var(--ok);border-radius:14px;padding:11px 14px;font-size:13px;line-height:1.45;backdrop-filter:blur(24px) saturate(160%);box-shadow:var(--shadow);animation:toastin .18s ease-out;color:var(--ink)}
 .toast.err{border-left-color:var(--bad)}
 .toast.info{border-left-color:var(--accent)}
@@ -243,7 +261,7 @@ pre.help{background:var(--field);border:1px solid var(--line);border-radius:16px
 }
 @media(max-width:760px){
   .shell{grid-template-columns:1fr}
-  .stack{grid-template-columns:minmax(0,1fr);grid-template-rows:none}
+  .stack{flex:1 1 auto}
   aside{position:static;flex:none;height:auto;margin:8px 8px 0;padding:10px}
   .brand{margin-bottom:10px}
   nav{flex-direction:row;overflow-x:auto;gap:4px;padding-bottom:2px}
@@ -262,9 +280,9 @@ pre.help{background:var(--field);border:1px solid var(--line);border-radius:16px
   table{min-width:680px}
   /* 目录表默认 table-layout:fixed + 280px 最小宽，手机上会把「已完成/未处理/队列」压成省略号 */
   #libView table{min-width:460px}
-  /* 手机：目录列表和任务列表固定在一个框里自己滚（约 30 行高），
-     2000 个目录/任务也不会把页面拉长到滑不到底 */
-  #libView .tablewrap,#jobsView .tablewrap{flex:none;overflow:auto;max-height:56vh}
+  /* 手机：目录列表和任务列表各自在自己框里滚，2000 个目录/任务也不会把页面拉长到滑不到底 */
+  #libView{height:clamp(220px,40vh,330px)}
+  #libView .tablewrap,#jobsView .tablewrap{flex:1 1 auto;overflow:auto;max-height:none}
   #libView,#jobsView{min-height:0}
   .bar{gap:6px}
   .bar>.ghost,.bar>.primary{padding:8px 11px;font-size:13px}
@@ -315,7 +333,7 @@ pre.help{background:var(--field);border:1px solid var(--line);border-radius:16px
 </head>
 <body>
 <div id="glassRoot" class="liquid-stage">
-  <img class="stage-bg" src="/static/wallpaper-light.jpg" alt="" crossorigin="anonymous">
+  <img class="stage-bg" src="/static/macos-sequoia-16x9.jpg" alt="" crossorigin="anonymous">
   <div id="asideGlass" class="glass-layer"></div>
   <div id="paneGlass1" class="glass-layer"></div>
   <div id="paneGlass2" class="glass-layer"></div>
@@ -336,9 +354,8 @@ pre.help{background:var(--field);border:1px solid var(--line);border-radius:16px
     </button>
   </div>
   <nav>
-    <button class="on" id="tabStack"><svg viewBox="0 0 24 24"><path d="M3 5h7l2 2h9v12H3z"/><path d="M3 13h18v6H3z" opacity=".45"/></svg><span>库与任务</span></button>
+    <button class="on" id="tabStack"><svg viewBox="0 0 24 24"><path d="M3 5h7l2 2h9v12H3z"/><path d="M3 13h18v6H3z" opacity=".45"/></svg><span>任务</span></button>
     <button id="tabLog"><svg viewBox="0 0 24 24"><path d="M4 4h16v3H4zM4 10.5h16v3H4zM4 17h11v3H4z"/></svg><span>日志</span></button>
-    <hr>
     <button id="tabSet"><svg viewBox="0 0 24 24"><path d="M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z"/><path d="M3 12l2-2-2-2 3-3 2 2 2-1V3h6v3l2 1 2-2 3 3-2 2 2 2-3 3-2-2-2 1v3H8v-3l-2-1-2 2z" opacity=".45"/></svg><span>设置</span></button>
   </nav>
   <div class="foot">
@@ -346,18 +363,21 @@ pre.help{background:var(--field);border:1px solid var(--line);border-radius:16px
   </div>
 </aside>
 <main>
+  <div id="defaultPwdBanner" class="banner" hidden>
+    <span>当前还是默认口令 <b>admin</b>，局域网里谁都能进。</span>
+    <button type="button" class="mini" id="bannerFix">去改口令</button>
+  </div>
   <div class="stats" id="tags"></div>
   <div id="toasts" aria-live="polite" aria-atomic="false"></div>
 
   <section id="stackView" class="stack">
   <div id="libView" class="pane">
-    <h2>媒体库</h2>
-    <p class="hint">扫描只建索引，不会自动排队。勾选目录、填「前 N 部」，再点加入队列。</p>
+    <div class="paneHead"><h2>媒体库</h2>
+      <p class="hint">索引只统计目录，勾选目录后点「批量加入队列」。</p></div>
     <div class="bar">
-      <button class="ghost" id="reindex">重新索引</button>
+      <button class="ghost" id="reindex">索引</button>
       <button class="ghost" id="libUp">上一级</button>
-      <label class="inline">前 <input id="limitN" type="number" min="0" placeholder="0" title="只处理前 N 部，0 或留空为不限"> 部（0 不限）</label>
-      <button class="primary" id="enqueueSel">加入队列</button>
+      <button class="primary" id="enqueueSel">批量加入队列</button>
       <button class="ghost" id="cleanFromLib" title="清理当前目录的字幕和任务记录">清理</button>
       <span class="hint" id="libInfo" style="flex-basis:100%"></span>
     </div>
@@ -370,11 +390,12 @@ pre.help{background:var(--field);border:1px solid var(--line);border-radius:16px
   </div>
 
   <div id="jobsView" class="pane">
-    <h2>任务</h2>
-    <p class="hint">三阶段独立排队：抽音频 → 转写 → 翻译。单条片子内部严格顺序，不会出半截字幕。</p>
+    <div class="paneHead"><h2>任务</h2>
+      <p class="hint">三阶段独立排队：抽音频 → 转写 → 翻译。单条片子内部严格顺序，不会出半截字幕。</p></div>
     <div class="bar">
-      <button class="primary" id="scan">扫描媒体</button>
-      <button class="ghost" id="toggle">暂停队列</button>
+      <button class="primary" id="queueStart">启动</button>
+      <button class="ghost" id="queueStop">停止</button>
+      <button class="danger" id="queueTerminate">终止</button>
       <button class="ghost" id="retryAll">重试全部失败</button>
       <button class="ghost" id="purgeRemoved" title="源文件已删除的任务：连记录、音频、字幕一起清掉">删除已失效</button>
       <select id="statusFilter">
@@ -442,12 +463,12 @@ pre.help{background:var(--field);border:1px solid var(--line);border-radius:16px
         <label>模型大小<select name="whisper_model" id="wm">
           <option value="small">small —— 默认，速度和准确率平衡</option>
           <option value="medium">medium —— 更准，慢约 2 倍</option>
-          <option value="large-v3">large-v3 —— 最准，慢约 4 倍，建议 4GB 以上内存</option>
+          <option value="large-v3">large-v3 —— 最准，慢约 4 倍；单路峰值约 4.8GB，建议 8GB 以上可用内存</option>
         </select></label>
         <label>断句间隔（秒）<input name="asr_split_gap" type="number" min="0.1" max="3" step="0.1" required><small>说话停顿超过这个长度就断一条。0.7 是正常换气</small></label>
         <label>单条最长秒数<input name="asr_max_cue_seconds" type="number" min="2" max="30" step="0.5" required><small>超了会在最近的句号处断开</small></label>
         <label>单条最多个字<input name="asr_max_cue_chars" type="number" min="10" max="120" required><small>默认 40：日语两行，每行约 20 字</small></label>
-        <label>转写并发<input name="asr_workers" type="number" min="1" max="8" step="1" required><small>同时转几部。内存不够会被 OOM 杀，看下面那行建议</small></label>
+        <label>转写并发<input name="asr_workers" type="number" min="1" max="8" step="1" required><small>真正同时推理只有 1 路（内存锁）；多开只重叠排队，按下面建议填</small></label>
         <label>抽音频并发<input name="extract_workers" type="number" min="1" max="8" step="1" required><small>同时从几部片里抽音频，基本不占内存</small></label>
         <div class="chkRow">
           <label class="check"><input name="asr_word_timestamps" type="checkbox">按词对齐时间轴（强烈建议开）</label>
@@ -713,11 +734,13 @@ async function refreshStats() {
       ['近 1 分请求', lm.sent_last_minute ?? 0, '']
     ];
     if (lm.cooldown_remaining > 0) stats.push(['限流冷却', lm.cooldown_remaining + ' 秒', 'warm']);
-    if (s.paused) stats.push(['队列状态', '已暂停', 'warm']);
+    if (s.paused) stats.push(['队列状态', s.aborting ? '正在终止' : '已停止', 'warm']);
     $('tags').innerHTML = stats.map(([k, v, cls]) =>
       `<div class="stat ${cls}" title="${esc(k)}：${esc(v)}"><b>${k}</b><span>${esc(v)}</span></div>`).join('');
-    $('toggle').textContent = s.paused ? '恢复队列' : '暂停队列';
-    $('toggle').dataset.paused = s.paused ? '1' : '0';
+    $('queueStart').disabled = !s.paused;
+    $('queueStop').disabled = s.paused;
+    $('queueTerminate').disabled = !s.running || s.aborting;
+    $('reindex').textContent = s.indexed_videos ? '重新索引' : '索引';
     // 翻译接口刚报过错就在状态栏那条横框里挂一格，别让任务表停在 70% 让人干等
     if (lm.last_error && (lm.last_error_age < 0 || lm.last_error_age < 600)) {
       $('tags').insertAdjacentHTML('beforeend',
@@ -857,13 +880,15 @@ async function loadAccount() {
     const a = await api('/api/account');
     $('accountForm').elements.namedItem('username').value = a.username || 'admin';
     savedUsername = a.username || 'admin';
+    const banner = $('defaultPwdBanner');
+    if (banner) banner.hidden = !a.default_password;
     if (!a.editable) {
       hint.textContent = '⛔ ' + a.locked_reason;
       hint.style.color = 'var(--warn)';
       for (const el of $('accountForm').elements) if (el.name) el.disabled = true;
     } else {
       const from = {env: '当前口令来自环境变量', file: '当前口令存在 data/account.json',
-                    legacy: '已从旧版 admin-password.txt 迁移过来', new: '本次运行自动生成的初始口令',
+                    legacy: '已从旧版 admin-password.txt 迁移过来', new: '首次安装的默认口令 admin',
                     memory: '数据目录不可写，口令只在内存里，重启会变'}[a.source] || '';
       hint.textContent = from + `　｜　口令至少 ${a.min_password_len} 位。改了之后所有设备都要重新登录。`;
       hint.style.color = 'var(--muted)';
@@ -946,14 +971,14 @@ function syncEnqueueBtn() {
   const picked = [...document.querySelectorAll('.pick')].filter(el => el.checked).length;
   const btn = $('enqueueSel');
   btn.disabled = picked === 0;
-  btn.textContent = picked ? `加入队列（${picked}）` : '加入队列';
+  btn.textContent = '批量加入队列';
 }
 $('libRows').addEventListener('change', e => { if (e.target.classList.contains('pick')) syncEnqueueBtn(); });
 $('checkAll').onchange = e => { for (const el of document.querySelectorAll('.pick')) el.checked = e.target.checked; syncEnqueueBtn(); };
 $('enqueueSel').onclick = async () => {
   const picks = [...document.querySelectorAll('.pick')].filter(el => el.checked).map(el => el.dataset.path);
   const targets = picks.length ? picks : [state.libPath];
-  const limit = Number($('limitN').value || 0);
+  const limit = 0;
   const sum = {queued: 0, already: 0, done: 0, no_file: 0, by_stage: {}};
   const btn = $('enqueueSel');
   try {
@@ -990,14 +1015,6 @@ $('reindex').onclick = async () => {
     refreshStats();
   } catch (e) { toast('索引失败：' + e.message, 'err'); }
 };
-$('scan').onclick = async () => {
-  try {
-    const r = await withBusy($('scan'), '索引中…', () => api('/api/scan', 'POST'));
-    toast(`索引完成：新发现 ${r.discovered} 部，更新 ${r.updated} 部` +
-          (r.missing ? `，标为已删除 ${r.missing} 部` : ''));
-    refresh();
-  } catch (e) { toast('索引失败：' + e.message, 'err'); }
-};
 $('purgeRemoved').onclick = async () => {
   let n = 0;
   try { n = (await api('/api/stats')).removed || 0; } catch (e) {}
@@ -1010,12 +1027,25 @@ $('purgeRemoved').onclick = async () => {
     refresh();
   } catch (e) { toast('清理失败：' + e.message, 'err'); }
 };
-$('toggle').onclick = async () => {
+$('queueStart').onclick = async () => {
   try {
-    const paused = $('toggle').dataset.paused === '1';
-    await withBusy($('toggle'), '处理中…', () =>
-      api(paused ? '/api/queue/resume' : '/api/queue/pause', 'POST', paused ? undefined : {reason:'手动暂停'}));
-    toast(paused ? '队列已恢复' : '队列已暂停，正在跑的会跑完');
+    await withBusy($('queueStart'), '启动中…', () => api('/api/queue/start', 'POST'));
+    toast('队列已启动');
+    refresh();
+  } catch (e) { toast(e.message, 'err'); }
+};
+$('queueStop').onclick = async () => {
+  try {
+    await withBusy($('queueStop'), '停止中…', () => api('/api/queue/stop', 'POST', {reason: '手动停止'}));
+    toast('已停止领取新任务，正在跑的会跑完');
+    refresh();
+  } catch (e) { toast(e.message, 'err'); }
+};
+$('queueTerminate').onclick = async () => {
+  if (!confirm('终止当前正在跑的任务？\n\n已写入的字幕不会回滚；被终止的任务会标成失败，不会自动重排。')) return;
+  try {
+    await withBusy($('queueTerminate'), '终止中…', () => api('/api/queue/terminate', 'POST'));
+    toast('已发送终止，正在跑的任务会在下一个检查点退出', 'info');
     refresh();
   } catch (e) { toast(e.message, 'err'); }
 };
@@ -1208,6 +1238,14 @@ async function resetAll() {
 $('setSave').onclick = saveAll;
 $('setCancel').onclick = cancelAll;
 $('setReset').onclick = resetAll;
+$('bannerFix').onclick = () => {
+  show('set');
+  loadAccount().catch(e => toast('账号读取失败：' + e.message, 'err'));
+  loadSettings().catch(e => toast('设置读取失败：' + e.message, 'err'));
+  loadAi().catch(e => toast('接入信息读取失败：' + e.message, 'err'));
+  const pwd = $('accountForm').elements.namedItem('password');
+  if (pwd) { pwd.focus(); pwd.scrollIntoView({block: 'center'}); }
+};
 // 页面上没有 submit 按钮了，回车一律当「保存」，不让浏览器重载整页
 for (const id of ['accountForm', 'settings', 'aiform']) {
   $(id).addEventListener('submit', e => { e.preventDefault(); saveAll(); });
@@ -1417,6 +1455,7 @@ $('scrapeTest').onclick = async () => {
   }
   const view = saved && VIEWS[saved.view] ? saved.view : 'stack';
   show(view);
+  loadAccount().catch(() => {});   // 默认口令横幅要在任何页签都能看到
   refreshStats();
   if (view === 'log') {
     loadLogs();

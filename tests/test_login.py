@@ -73,6 +73,14 @@ class LoginTests(unittest.TestCase):
         for path in ("/login",):
             self.assertNotEqual(self.client.get(path).status_code, 401)
 
+    def test_login_page_assets_are_anonymous(self):
+        """登录页自己要用壁纸和玻璃库：漏了就是 303 跳登录 → 背景裂图只剩灰底"""
+        for name in ("macos-sequoia-16x9.jpg", "liquidglass.js", "glass-init.js"):
+            r = self.client.get(f"/static/{name}")
+            self.assertEqual(r.status_code, 200, name)
+        # 白名单之外的东西仍然要登录
+        self.assertEqual(self.client.get("/static/index.html").status_code, 303)
+
 
 class SessionTokenTests(unittest.TestCase):
     def setUp(self):

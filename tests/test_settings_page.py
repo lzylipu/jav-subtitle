@@ -42,6 +42,19 @@ class FormFieldsAcceptedTest(unittest.TestCase):
         now = load_settings()
         self.assertEqual((now.source_language, now.target_language), ("ja", "zh-TW"))
 
+    def test_saving_other_fields_keeps_saved_keys(self):
+        """只改并发再保存，不能把已经填好的 openai/google key 抹掉。
+
+        根因：保存基线原来用 safe_dict()，里面已经是 ********，
+        Settings.from_dict() 又把 ******** 当空值，于是每次保存都清 key。
+        """
+        init_db()
+        save_settings(Settings(openai_api_key="sk-keep-me", google_api_key="g-keep-me"))
+        app_main.set_settings(app_main.SettingsPatch(asr_workers=3))
+        now = load_settings()
+        self.assertEqual(now.openai_api_key, "sk-keep-me")
+        self.assertEqual(now.google_api_key, "g-keep-me")
+
 
 class DefaultsTest(unittest.TestCase):
     def test_defaults_come_from_dataclass(self):

@@ -186,6 +186,29 @@ def pause(reason: str = "手动暂停") -> None:
 def resume() -> None:
     pause_info["reason"] = ""
     pause_event.clear()
+    _abort_event.clear()
+
+
+class JobCancelled(Exception):
+    """用户点了「终止」——不是故障，不消耗重试次数。"""
+
+
+_abort_event = threading.Event()
+
+
+def terminate() -> None:
+    """停止领取新任务，同时让正在跑的 handler 在下一个检查点退出。"""
+    pause("用户终止")
+    _abort_event.set()
+
+
+def aborting() -> bool:
+    return _abort_event.is_set()
+
+
+def check_abort() -> None:
+    if _abort_event.is_set():
+        raise JobCancelled("用户终止")
 
 
 def blocked(stage: str | None = None) -> str:
@@ -218,6 +241,7 @@ def handle_scrape(job: dict, settings: Settings) -> None:
     """
     video = Path(job["video_path"])
     root = Path(settings.media_root).expanduser().resolve()
+    check_abort()
     if video.is_symlink() or not video.is_file():
         finish(job["id"], "scrape", "skipped", "视频已不存在")
         return
@@ -346,6 +370,7 @@ def _write_scraped(job: dict, settings: Settings, video: Path, target: Path,
 def handle_extract(job: dict, settings: Settings) -> None:
     video = Path(job["video_path"])
     root = Path(settings.media_root).expanduser().resolve()
+    check_abort()
     if video.is_symlink() or not video.is_file():
         finish(job["id"], "extract", "skipped", "视频已不存在")
         return
@@ -382,6 +407,7 @@ def handle_extract(job: dict, settings: Settings) -> None:
     else:
         # 上次抽过、任务删了又加回来：直接复用，省几十分钟
         add_event(job["id"], f"复用已有音频：{audio.name}", "info")
+    check_abort()
     media_set(str(video), audio=str(audio))
     advance(job["id"], "asr", 10, "音频已提取", audio_path=str(audio))
 
@@ -389,6 +415,7 @@ def handle_extract(job: dict, settings: Settings) -> None:
 def handle_asr(job: dict, settings: Settings) -> None:
     video = Path(job["video_path"])
     root = Path(settings.media_root).expanduser().resolve()
+    check_abort()
     if not _inside(video, root):
         finish(job["id"], "asr", "skipped", "视频不在当前媒体目录内")
         return
@@ -404,6 +431,7 @@ def handle_asr(job: dict, settings: Settings) -> None:
     last_progress = [0]
 
     def progress(ratio: float, text: str) -> None:
+        check_abort()
         stamp = time.time()
         if stamp - last_push[0] < 2.0 and ratio < 0.99:
             return
@@ -465,6 +493,7 @@ def handle_asr(job: dict, settings: Settings) -> None:
 def handle_translate(job: dict, settings: Settings) -> None:
     video = Path(job["video_path"])
     root = Path(settings.media_root).expanduser().resolve()
+    check_abort()
     if not _inside(video, root):
         finish(job["id"], "translate", "skipped", "视频不在当前媒体目录内")
         return
@@ -500,6 +529,7 @@ def handle_translate(job: dict, settings: Settings) -> None:
     kept = 0  # 翻不过去、保留日文原文的条数
 
     for start in range(0, total, batch_size):
+        check_abort()
         chunk = cues[start:start + batch_size]
         texts = [c.text for c in chunk]
         # 命名空间跟着当前实际干活的渠道走（走降级链时可能是备用渠道）
@@ -577,13 +607,27 @@ HANDLERS = {"scrape": handle_scrape, "extract": handle_extract,
 # --------------------------------------------------------------------- pools
 
 
+_worker_cap_note: dict[str, int] = {}
+
+
 def _worker_count(stage: str, settings: Settings) -> int:
     # 刮削以前写死 1；现在可配，但要配合每小时闸门一起用，
     # 开 2 路不会绕过 scrape_hourly_limit 和 scrape_min_interval。
-    return max(1, {"scrape": getattr(settings, "scrape_workers", 2),
-                   "extract": settings.extract_workers,
-                   "asr": settings.asr_workers,
-                   "translate": settings.translate_workers}.get(stage, 1))
+    wanted = max(1, {"scrape": getattr(settings, "scrape_workers", 2),
+                     "extract": settings.extract_workers,
+                     "asr": settings.asr_workers,
+                     "translate": settings.translate_workers}.get(stage, 1))
+    if stage != "asr":
+        return wanted
+    # 转写是唯一会把模型常驻内存的阶段：设置里填了 2 路，机器只剩 3G 时
+    # 不能真开 2 路。按当前可用内存给一个硬上限，并且只在数变化时记一次日志。
+    suggested = int(suggest_asr_workers(settings).get("suggested_asr_workers") or 1)
+    effective = max(1, min(wanted, max(1, suggested)))
+    if effective < wanted and _worker_cap_note.get("asr") != wanted:
+        _worker_cap_note["asr"] = wanted
+        add_event(0, f"转写并发按可用内存从 {wanted} 降到 {effective} 路，"
+                     f"避免模型同时驻留把机器打爆", "warn")
+    return effective
 
 
 def _loop(stage: str, index: int) -> None:
@@ -603,6 +647,11 @@ def _loop(stage: str, index: int) -> None:
                       "info")
             try:
                 handler(job, settings)
+            except JobCancelled as exc:
+                # 用户点「终止」：直接置失败，不算重试次数，也不自动排队。
+                update_job(job["id"], status="failed", error=str(exc),
+                           message=str(exc), finished_at=now())
+                add_event(job["id"], f"[{stage}] {exc}", "warn")
             except BudgetExceeded as exc:
                 update_job(job["id"], status="pending", message=str(exc)[:200],
                            next_attempt_at=budget_block_until["ts"])
@@ -883,9 +932,12 @@ def stats() -> dict:
         "chars_today": int(counter_get(f"chars:{today()}")),
         "daily_char_budget": settings.daily_char_budget,
         "chars_total": int(counter_get("translate.total_chars")),
-        "workers": {"scrape": getattr(settings, "scrape_workers", 2),
-                    "extract": settings.extract_workers, "asr": settings.asr_workers,
-                    "translate": settings.translate_workers},
+        "workers": {"scrape": _worker_count("scrape", settings),
+                    "extract": _worker_count("extract", settings),
+                    "asr": _worker_count("asr", settings),
+                    "translate": _worker_count("translate", settings)},
+        "asr_workers_configured": settings.asr_workers,
+        "aborting": aborting(),
         "translate_api": {**limiter.snapshot(),
                           "last_error": last_translate_error["text"],
                           "last_error_age": (int(time.time() - last_translate_error["ts"])

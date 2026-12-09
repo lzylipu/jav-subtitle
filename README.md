@@ -35,7 +35,7 @@
 
 - 侧栏 `aside`、主区各 `.pane`、统计条、导航选中项、登录按钮逐块挂到 GL 图层上，按 DOM 实测矩形定位
 - 明暗主题各一套玻璃参数（折射强度 / 亮度 / 饱和度），跟随系统主题切换
-- 壁纸是程序化生成的浅 / 暗两张，经过 tone map 压缩动态范围，避免玻璃采样后过曝
+- 壁纸是一张 `macos-sequoia-16x9.jpg`；明暗两套主题共用同一张，只靠 `--bg-filter` / `--bg-tint` 两个变量调明暗，不再维护两张烘焙图
 - 手机上隐藏统计条透镜、收窄侧栏，正文排版不变
 - 玻璃只是外壳：**所有数据与操作仍然走原表格与表单**，关掉 WebGL 也不影响功能
 
@@ -43,7 +43,9 @@
 
 ## 🚀 部署：只改端口和路径
 
-整个部署只需要改**两行**——端口和影片目录。其余（登录口令、数据库、模型目录、翻译接口、并发、限流）全部**首次运行自动创建**，之后在 Web UI 里配。
+整个部署只需要改**两行**——端口和影片目录。其余（数据库、模型目录、翻译接口、并发、限流）全部**首次运行自动创建**，之后在 Web UI 里配。
+
+> **默认账号 `admin` / 密码 `admin`**。开通局域网前先去「设置 → 登录账号」改掉，页面上会一直挂一条橙色横幅提醒你，改完自动消失。既有的老实例口令不变。
 
 ### 方式 A：拉现成镜像（不构建，最快）
 
@@ -66,9 +68,9 @@ docker compose -f compose.image.yaml up -d
 docker compose -f compose.image.yaml logs subtitle | grep -A6 首次启动
 ```
 
-日志里会打印首次启动自动生成的登录口令（形如 `用户名：admin  密码：xxxxxxxx`），同时写进 `./data/account.json`（权限 600），重启不会变。
+首次启动会在 `./data/account.json`（权限 600）写入默认账号 **admin / admin**，重启不会变，可用 `WEB_USERNAME` / `WEB_PASSWORD` 环境变量覆盖。
 
-打开 `http://<NAS-IP>:<端口>/` 会跳到 `/login` 登录页（网页表单，不是浏览器原生弹窗），用户名固定 `admin`，填口令即可。登录态存在 HttpOnly Cookie 里，有效期 30 天，重启容器不掉登录；左侧栏底部「退出登录」可登出。改口令会让所有旧登录态立即失效。
+打开 `http://<NAS-IP>:<端口>/` 会跳到 `/login` 登录页（网页表单，不是浏览器原生弹窗），填 `admin` / `admin` 即可。登录态存在 HttpOnly Cookie 里，有效期 30 天，重启容器不掉登录；左侧栏底部「退出登录」可登出。改口令会让所有旧登录态立即失效。
 
 | 仓库 | 地址 |
 |---|---|
@@ -89,7 +91,7 @@ docker compose logs subtitle | grep -A6 首次启动
 
 | 自动创建 | 位置 |
 |---|---|
-| 登录账号 | `./data/account.json`（`WEB_PASSWORD` 环境变量优先） |
+| 登录账号 | `./data/account.json`（默认 `admin` / `admin`，`WEB_USERNAME` / `WEB_PASSWORD` 环境变量优先） |
 | 数据库（全部设置、任务、翻译记忆） | `./data/pipeline.db` |
 | whisper 模型 | `./data/models`（首次下 460MB） |
 | 音频中间文件 | `./data/audio` |
@@ -114,12 +116,11 @@ docker compose logs subtitle | grep -A6 首次启动
 
 ## 📖 用法：索引 → 选目录 → 排队
 
-界面只有三个页签：**库与任务**（上面媒体库、下面任务，各自滚动）、**日志**（任务进度流水）、**设置**（改完点保存就生效）。
+界面只有三个页签：**任务**（上半媒体库、下半任务列表，各自滚动）、**日志**（任务进度流水）、**设置**（改完点保存就生效）。
 
 ### 1️⃣ 索引
 
-点「库与任务」→「重新索引」。程序递归扫描 `MEDIA_DIR`，把每个视频记进索引表。
-这一步只读元数据（`stat`），不打开视频文件，几百 GB 也很快。
+点「任务」页媒体库区块的「索引」。程序递归扫描 `MEDIA_DIR`，把每个视频记进索引表；已经有索引时按钮自动变成「重新索引」，重新索引 = 和磁盘对账（新增的进、消失的标 `missing`，它的未完成任务标 `removed`）。这一步只读元数据（`stat`），不打开视频文件，几百 GB 也很快。
 
 ### 2️⃣ 浏览
 
@@ -135,12 +136,11 @@ docker compose logs subtitle | grep -A6 首次启动
 
 ### 3️⃣ 开跑
 
-勾选一个或多个目录 → 点「加入队列」。也可以进入某个目录后不勾选直接点，表示处理当前目录。
+勾选一个或多个目录 → 点「批量加入队列」。也可以进入某个目录后不勾选直接点，表示处理当前目录。
 
-- 「只处理前 N 部」填 0 = 全部，填 5 = 只把 5 部推进队列（**先拿几部试水**）
 - 入队后任务按 `优先级 → 入队顺序` 一部一部往下跑，网页上能看到实时进度
 
-> 手动点「加入队列」会**跳过**「文件已稳定 120 秒」的防抖闸门——你自己点的，说明文件已经拷完了。
+> 手动点「批量加入队列」会**跳过**「文件已稳定 120 秒」的防抖闸门——你自己点的，说明文件已经拷完了。
 > 定时扫描那条路仍然保留这个闸门，避免把还在拷贝的半截文件排队。
 
 ---
@@ -272,10 +272,13 @@ curl -H "Authorization: Bearer hs_xxx" http://192.168.1.10:8000/api/ai/help
 # 全局日志
 curl -H "Authorization: Bearer hs_xxx" "http://192.168.1.10:8000/api/logs?limit=100"
 
-# 暂停队列
+# 停止队列：不再领新任务，正在跑的那条跑完为止
 curl -X POST -H "Authorization: Bearer hs_xxx" \
      -H "Content-Type: application/json" \
-     -d '{"reason":"磁盘要满了"}' http://192.168.1.10:8000/api/queue/pause
+     -d '{"reason":"磁盘要满了"}' http://192.168.1.10:8000/api/queue/stop
+
+# 终止：中断正在跑的任务（已写出的字幕不回滚，任务标 failed，不会自动重排）
+curl -X POST -H "Authorization: Bearer hs_xxx" http://192.168.1.10:8000/api/queue/terminate
 ```
 
 主要接口：
@@ -292,7 +295,8 @@ curl -X POST -H "Authorization: Bearer hs_xxx" \
 | GET | `/api/jobs/{id}/events` | 单任务日志 |
 | POST | `/api/jobs/{id}/retry` | 重试单个 |
 | POST | `/api/jobs/retry-all` → `/api/jobs/retry-failed` | 重试全部失败 |
-| POST | `/api/queue/pause` / `resume` | 暂停 / 恢复 |
+| POST | `/api/queue/start` / `stop` / `terminate` | 启动 / 停止（不再领新任务）/ 终止（中断当前任务） |
+| POST | `/api/queue/pause` / `resume` | 老名字，等价于 stop / start |
 | GET | `/api/logs` | 全局日志 |
 
 ---
@@ -322,7 +326,8 @@ curl -X POST -H "Authorization: Bearer hs_xxx" \
 |---|---|
 | 模型 | `small` + `int8` 是 4 核机器的合理选择；`medium` 大概慢 2.5–3 倍 |
 | 转写速度 | 参考实测：2 vCPU 上 5× 实时；4 核 8 线程预计 10–18× 实时（**需真机实测**） |
-| 内存 | `small`+int8 单实例约 500MB–1GB，转写并发开 2 就要翻倍 |
+| 内存 | `small`+int8 单实例约 500MB–1GB；`large-v3` 单路峰值约 4.8GB。**同一时刻真正在推理的永远只有 1 路**（推理锁包住整个解码过程），所以并发数只影响排队，不会叠内存 |
+| 建议下限 | 跑 `small` 建议 3GB 以上可用内存，`medium` 6GB，`large-v3` 8GB 以上。低于这个数会 OOM，程序不会替你降模型 |
 | 线程数 | 默认自动（`min(4, 核数)`）；想手动压就填具体数字，0 表示自动 |
 | 批推理 | 默认关。实测只快 34%，却会把 30 句并成 5 条 35 秒长字幕，**时间轴毁了** |
 | 厚度 | 一部 90 分钟片：转写约 5–9 分钟，翻译取决于接口 |
@@ -416,6 +421,56 @@ POST /api/scrape/restart
 
 ---
 
+## 🔧 v3.13：保存不丢密钥 / 转写不再撑爆内存 / 任务三键
+
+### v3.13: settings no longer wipe keys · ASR memory lock · start/stop/terminate
+
+**1. 保存设置不再把已存的 API key 抹掉（严重）**
+
+原来保存走的是「读出来的打码值」当基线：`/api/settings` 回给前端的是 `********`，
+前端原样回传、后端 `from_dict()` 把 `*` 当空串写回库。结果：**只要改任何一个别的字段再保存，
+所有 key 就没了**，必须重新粘贴；而且不重贴也能「测试通过」（测试用的是请求里带的临时 key），
+所以看起来像「保存不生效」。
+
+现在保存路径用 `asdict(current)` 拿真实明文做基线，没传的字段一律沿用库里的值。
+AI 调用侧的打码语义保持不变。有专门的回归用例 `test_saving_other_fields_keeps_saved_keys`。
+
+**2. 转写并发不再把内存打爆**
+
+`faster-whisper` 的 `transcribe()` 返回的是**生成器**，真正的推理发生在迭代的时候。
+原来的内存锁只包住了 `transcribe()` 调用本身，锁立刻释放 —— 等于没锁，两路 ASR 真并发，
+16G 机器直接 OOM。现在锁包住整个「消费生成器」的过程，**同一时刻真正在推理的永远只有 1 路**。
+
+再加一层保护：`_worker_count()` 会用 `/proc/meminfo` 的建议值给 `asr_workers` 兜底上限，
+超了自动降路并在日志里留一条 warn。所以设置里填 8 也不会把机器打死，只是排队更长。
+
+**3. 任务控制拆成「启动 / 停止 / 终止」**
+
+| 按钮 | 语义 | 后端 |
+|---|---|---|
+| 启动 | 恢复领任务 | `POST /api/queue/start` |
+| 停止 | **不再领新任务**，正在跑的那条跑完为止 | `POST /api/queue/stop` |
+| 终止 | **中断当前任务**，各阶段检查点抛 `JobCancelled` | `POST /api/queue/terminate` |
+
+被终止的任务标 `failed`（不回 `pending`，否则立刻被重新领取 = 终止无效），不消耗重试次数。
+已写出的字幕不回滚。
+
+**4. 默认账号 admin / admin**
+
+新装实例直接 `admin` / `admin`，不再随机生成。页面上会挂橙色横幅提醒，去「设置 → 登录账号」
+改掉就消失。老实例的 `account.json` 存在，口令不动。
+
+**5. 界面收口**
+
+- 导航三项：**任务 / 日志 / 设置**（媒体库并进任务页上半部分，两块各自滚动，不再左右分栏）
+- 索引按钮按状态自动变文案：没索引是「索引」，有索引是「重新索引」
+- 入库按钮就叫「批量加入队列」，去掉「前 N 部」
+- 去掉「扫描媒体」按钮：重新索引已经负责和磁盘对账，那个按钮只是重复一次扫盘
+- 壁纸换成 `macos-sequoia-16x9.jpg`，明暗共用一张，只调 `--bg-filter` / `--bg-tint`
+- 登录页亮色对比度调高，注释删掉，只留一行默认口令提示
+
+---
+
 ## 🧭 索引对账 / 任务删除 / 密钥加密（v3.12）
 
 ### Index reconciliation / job deletion / secrets at rest
@@ -476,7 +531,7 @@ AI 想改配置仍然可以 `PUT /api/settings`，只是读不回明文。
 
 **5. 并发可配**
 
-`scrape_workers` / `extract_workers` / `asr_workers` / `translate_workers` 全部默认 **2**，
+`scrape_workers` / `extract_workers` / `asr_workers` / `translate_workers` 全部默认 **1**（v3.13 起），
 设置页可改（1–8）。刮削并发不会绕过 `scrape_min_interval` 和 `scrape_hourly_limit` 两道闸。
 设备信息里会按 `/proc/meminfo` 给转写并发建议：
 
@@ -486,7 +541,7 @@ AI 想改配置仍然可以 `PUT /api/settings`，只是读不回明文。
 
 **6. 手机端列表有边界**
 
-375px 下目录列表和任务列表固定最高 `56vh`、框内滚动，几千个目录也不会把页面拉长到滑不到底。
+375px 下目录列表和任务列表各自在框内滚动，几千个目录也不会把页面拉长到滑不到底。
 
 **7. 顺手修的**
 

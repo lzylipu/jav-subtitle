@@ -66,8 +66,8 @@ class BrandingTests(unittest.TestCase):
     def test_login_page_uses_high_contrast_text_colors(self):
         """登录页文字必须清晰：正文、次要文字和输入框不能使用过浅的半透明颜色。"""
         html = self.client.get("/login").text
-        self.assertIn("--ink:#111827", html)
-        self.assertIn("--muted:#4b5563", html)
+        self.assertIn("--ink:#0f172a", html)
+        self.assertIn("--muted:#334155", html)
         self.assertIn("--muted:#cbd5e1", html)
         self.assertIn("font-weight:600", html)
         self.assertNotIn("--muted:rgba(", html)

@@ -7,8 +7,8 @@
 <link rel="icon" type="image/png" href="/static/favicon.png">
 <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
 <style>
-:root{color-scheme:light;--ink:#111827;--muted:#4b5563;--line:rgba(255,255,255,.55);--accent:#4299e1;--glass:rgba(255,255,255,.46);--fill:rgba(255,255,255,.34);--field:rgba(255,255,255,.82);--stage:#edf2f7;--glow:linear-gradient(140deg,#a0aec0 0%,#cbd5e0 45%,#edf2f7 100%);--shadow:0 24px 64px -16px rgba(0,0,0,.28)}
-:root[data-theme="dark"]{color-scheme:dark;--ink:#f8fafc;--muted:#cbd5e1;--line:rgba(255,255,255,.12);--glass:rgba(18,22,28,.55);--fill:rgba(255,255,255,.06);--field:rgba(15,23,42,.82);--stage:#0b1220;--glow:linear-gradient(140deg,#1a365d 0%,#2a4365 45%,#1a202c 100%);--shadow:0 24px 64px -16px rgba(0,0,0,.6)}
+:root{color-scheme:light;--ink:#0f172a;--muted:#334155;--line:rgba(255,255,255,.72);--accent:#2b7fd4;--glass:rgba(255,255,255,.62);--fill:rgba(255,255,255,.46);--field:rgba(255,255,255,.94);--stage:#edf2f7;--glow:linear-gradient(140deg,#a0aec0 0%,#cbd5e0 45%,#edf2f7 100%);--shadow:0 24px 64px -16px rgba(0,0,0,.28);--bg-filter:saturate(1.02) brightness(.92);--bg-tint:linear-gradient(155deg,rgba(8,16,12,.06),rgba(10,18,14,.14) 50%,rgba(6,12,8,.20));--stage-underlay:#0d1a12}
+:root[data-theme="dark"]{color-scheme:dark;--ink:#f8fafc;--muted:#cbd5e1;--line:rgba(255,255,255,.12);--glass:rgba(18,22,28,.55);--fill:rgba(255,255,255,.06);--field:rgba(15,23,42,.82);--stage:#0b1220;--glow:linear-gradient(140deg,#1a365d 0%,#2a4365 45%,#1a202c 100%);--shadow:0 24px 64px -16px rgba(0,0,0,.6);--bg-filter:saturate(.72) brightness(.42);--bg-tint:linear-gradient(155deg,rgba(4,10,8,.30),rgba(6,10,18,.40) 50%,rgba(2,6,10,.52));--stage-underlay:#050a0e}
 *{box-sizing:border-box}
 body{
   margin:0;min-height:100vh;display:grid;place-items:center;padding:20px;
@@ -21,10 +21,9 @@ html{background:var(--stage-underlay,#dfe7ef)}
 .liquid-stage{position:fixed;inset:0;z-index:0;overflow:hidden;pointer-events:none;background:#e7edf5}
 :root[data-theme="dark"] .liquid-stage{background:#05080e}
 /* 壁纸必须是 <img>：库按 root 里的图做折射采样，CSS 渐变/遮罩采样不到。
-   明暗两张图是**同一张壁纸烘焙好的**（浅色=白洗提亮，暗色=压暗偏冷），
-   不是 CSS filter —— 库只把 filter 画进采样，DOM 上那层半透明白罩它看不见，
-   结果就是"玻璃比背景更蓝"的割裂。所以色调直接烘进图里，换图=换主题。 */
-.stage-bg{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:-1}
+   统一用电视装包那张 macOS Sequoia，亮/暗只改 --bg-filter 与 --bg-tint。 */
+.stage-bg{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:-1;filter:var(--bg-filter);transition:filter .45s ease}
+.liquid-stage::before{content:"";position:absolute;inset:0;background:var(--bg-tint);transition:background .45s ease}
 .glass-layer{position:absolute;left:0;top:0;width:0;height:0;pointer-events:none;z-index:1}
 .glass-layer>canvas{pointer-events:none}
 body{position:relative;z-index:2}
@@ -32,6 +31,13 @@ body{position:relative;z-index:2}
   width:100%;max-width:360px;background:transparent;border:0;border-radius:22px;
   padding:26px 24px 20px;box-shadow:none;position:relative;
 }
+/* 玻璃透镜是画在 body 下面的 canvas，卡片本身全透明时字直接压在壁纸上会糊。
+   这里只给卡片加一层很薄的白色底（不是实心），折射还在，字不飘 */
+.card::before{
+  content:"";position:absolute;inset:0;border-radius:22px;z-index:-1;
+  background:rgba(255,255,255,.30);backdrop-filter:blur(6px) saturate(120%);
+}
+:root[data-theme="dark"] .card::before{background:rgba(10,14,22,.36)}
 .brand{display:flex;gap:10px;align-items:center;margin:0 0 4px}
 .mark{width:44px;height:44px;border-radius:14px;display:block;flex:none;object-fit:cover;box-shadow:0 6px 18px -6px rgba(0,0,0,.32)}
 .brand>div{flex:1;min-width:0}
@@ -63,16 +69,16 @@ button.submit:hover{filter:brightness(1.06)}
 button.submit:disabled{opacity:.6;cursor:default}
 #msg{min-height:18px;font-size:12.5px;color:#d70015;margin:10px 0 0;text-align:center}
 :root[data-theme="dark"] #msg{color:#ff6961}
-.hint{
+.tip{
   margin-top:16px;padding-top:14px;border-top:1px solid var(--line);
-  font-size:11.5px;line-height:1.7;color:var(--muted);font-weight:500;
+  font-size:12px;line-height:1.6;color:#1f2937;font-weight:600;
 }
-.hint code{background:var(--field);border:1px solid var(--line);border-radius:6px;padding:1px 5px;font-size:11px;color:var(--ink)}
+:root[data-theme="dark"] .tip{color:#e2e8f0}
 </style>
 </head>
 <body>
 <div id="glassRoot" class="liquid-stage">
-  <img class="stage-bg" src="/static/wallpaper-light.jpg" alt="" crossorigin="anonymous">
+  <img class="stage-bg" src="/static/macos-sequoia-16x9.jpg" alt="" crossorigin="anonymous">
   <div id="paneGlass1" class="glass-layer"></div>
   <div id="buttonGlass" class="glass-layer"></div>
 </div>
@@ -97,13 +103,7 @@ button.submit:disabled{opacity:.6;cursor:default}
   <button class="submit" id="go" type="submit" data-glass-button>登 录</button>
   <p id="msg"></p>
 
-  <div class="hint">
-    首次启动时程序自动生成了口令，打印在容器日志里：<br>
-    <code>docker logs 容器名 | grep -A5 首次启动</code><br>
-    存在数据目录的 <code>account.json</code>（权限 600）。<br>
-    登录后可在「设置 → 登录账号」里改用户名和口令。<br>
-    想自己定：设置环境变量 <code>WEB_PASSWORD</code> 后重启。
-  </div>
+  <p class="tip">默认账号 <b>admin</b>，密码 <b>admin</b>。登录后到「设置 → 登录账号」改掉即可。</p>
 </form>
 
 <script>

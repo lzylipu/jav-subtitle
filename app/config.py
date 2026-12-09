@@ -51,11 +51,11 @@ class Settings:
     # 时间轴粒度毁掉，不适合做字幕。开批推理时词级时间戳不可用，等于放弃对齐。
     asr_batch_size: int = 1
 
-    # 并行度：三个阶段各自排队、互不阻塞。默认各 2 路——这是 8 核机器的折中值，
-    # 内存小的机器（<8G）自己往下调，设置页会按可用内存给建议。
-    extract_workers: int = 2
-    asr_workers: int = 2
-    translate_workers: int = 2
+    # 并行度：三个阶段各自排队、互不阻塞。默认各 1 路，先用最稳的跑通。
+    # 转写模型很吃内存，调大之前在设置页看「建议并发」。
+    extract_workers: int = 1
+    asr_workers: int = 1
+    translate_workers: int = 1
 
     # 翻译
     # 渠道：deepl / openai / google / bing。google、bing 免密钥。

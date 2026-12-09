@@ -235,10 +235,10 @@ class SafetyTests(unittest.TestCase):
 
 
 class DefaultSettingsTests(unittest.TestCase):
-    def test_workers_default_to_two(self):
-        """默认 2 路：单路 1 太慢，开太多在 8G 机器上会被 OOM。设置页可改。"""
+    def test_workers_default_to_one(self):
+        """默认各 1 路：转写模型吃内存，先保证跑不爆；要快由用户在设置页自己调。"""
         s = Settings()
-        self.assertEqual((s.extract_workers, s.asr_workers, s.translate_workers), (2, 2, 2))
+        self.assertEqual((s.extract_workers, s.asr_workers, s.translate_workers), (1, 1, 1))
         self.assertEqual(s.scrape_workers, 2)
 
     def test_no_secret_in_defaults(self):
@@ -278,10 +278,11 @@ class AutoPasswordTests(unittest.TestCase):
         self.main.reset_web_credentials()
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def test_generates_password_when_env_missing(self):
+    def test_uses_default_admin_password_when_env_missing(self):
+        """新装默认 admin/admin；现有实例有 account.json 不会走这里。"""
         user, password = self.main.web_credentials()
         self.assertEqual(user, "admin")
-        self.assertGreaterEqual(len(password), 12)
+        self.assertEqual(password, "admin")
         self.assertEqual(self.main.web_password_source(), "new")
         stored = json.loads(self.pwfile.read_text(encoding="utf-8"))
         self.assertEqual(stored["password"], password)

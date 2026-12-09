@@ -66,7 +66,8 @@ class AccountReadTests(AccountBase):
         data = r.json()
         self.assertEqual(data["username"], self.user)
         self.assertNotIn("password", data)
-        self.assertNotIn(self.password, r.text)
+        # 默认口令只暴露「是不是默认」这一个布尔，不回传口令本身
+        self.assertIs(data.get("default_password"), True)
 
 
 class ChangeCredentialTests(AccountBase):
