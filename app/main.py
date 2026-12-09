@@ -621,9 +621,11 @@ def set_settings(patch: SettingsPatch):
     data["scrape_enabled"] = True
     updated = Settings.from_dict(data)
     save_settings(updated)
-    # 模型或线程数变了就丢掉已加载的实例。等待正在进行的推理退出后再清，
-    # 避免旧模型和新模型短时间同时驻留，把 3GB 主机推到 OOM。
-    if any(k in changes for k in ("cpu_threads", "whisper_model")):
+    # 模型或线程数「真的变了」才丢已加载的实例。前端每次保存都会把整页字段回传，
+    # 所以不能看 changes 里有没有这个键，要看值变没变 —— 否则随便改个开关都会
+    # 去清模型（以前那版清模型还会等推理结束，直接把「保存」卡死）。
+    if (updated.whisper_model != current.whisper_model
+            or updated.cpu_threads != current.cpu_threads):
         asr.clear_cache()
     pipeline.invalidate_settings_cache()
     reschedule()
@@ -1176,4 +1178,4 @@ def health():
             conn.execute("SELECT 1").fetchone()
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(503, f"数据库不可用: {exc}") from exc
-    return {"ok": True, "version": "3.13.1"}
+    return {"ok": True, "version": "3.13.2"}

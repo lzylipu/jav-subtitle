@@ -23,6 +23,8 @@ _ASR_INFERENCE_LOCK = threading.RLock()
 # 只保留当前模型。旧实例不能在设置切换时与新实例同时驻留内存。
 _MODEL_CACHE: dict[tuple[str, int], tuple[Any, Any]] = {}
 _CACHE_LOCK = threading.Lock()
+# 改过模型/线程数、但当时有推理在跑：留给下一个 get_model() 在 worker 线程里清
+_CACHE_PENDING_CLEAR = False
 
 
 def _load_engine() -> tuple[type, Any]:
@@ -205,7 +207,18 @@ def get_model(name: str, cpu_threads: int):
     CTranslate2 只支持 CPU / NVIDIA CUDA / AMD ROCm 三种后端，Intel 核显、AMD 核显
     都不在里面，而为了用显卡换一套引擎并不值当（详见 README）。所以这条路只走 CPU。
     """
+    global _CACHE_PENDING_CLEAR
     key = (name, cpu_threads)
+    with _CACHE_LOCK:
+        if not _CACHE_PENDING_CLEAR and key in _MODEL_CACHE:
+            return _MODEL_CACHE[key]
+    if _CACHE_PENDING_CLEAR:
+        # 这里是 worker 线程，不是 HTTP 请求线程：等上一路推理收尾再清旧模型，
+        # 保证任何时刻只有一个模型驻留内存（3GB 机器上两个 large 必 OOM）。
+        with _ASR_INFERENCE_LOCK:
+            with _CACHE_LOCK:
+                _MODEL_CACHE.clear()
+            _CACHE_PENDING_CLEAR = False
     with _CACHE_LOCK:
         if key not in _MODEL_CACHE:
             whisper_model_cls, batched_cls = _load_engine()
@@ -219,12 +232,20 @@ def get_model(name: str, cpu_threads: int):
 def clear_cache() -> None:
     """改模型/线程数后调用，丢掉旧实例。
 
-    必须和推理共用同一把锁：否则设置切换可能在新模型加载时把旧模型清掉，
-    两个实例短时间同时驻留内存。
+    **不能在这里等推理结束**：转写一个文件要几分钟到几十分钟，推理锁整段持有，
+    在 HTTP 请求里等它 = 网页上「保存」一直转圈，永远不返回（线上真出现过）。
+    所以这里只打个标记 + 顺手抢一次锁；抢不到就留给下一个 get_model()
+    在 worker 线程里清，那时上一路已经跑完了。
     """
-    with _ASR_INFERENCE_LOCK:
-        with _CACHE_LOCK:
-            _MODEL_CACHE.clear()
+    global _CACHE_PENDING_CLEAR
+    _CACHE_PENDING_CLEAR = True
+    if _ASR_INFERENCE_LOCK.acquire(timeout=0.2):
+        try:
+            with _CACHE_LOCK:
+                _MODEL_CACHE.clear()
+            _CACHE_PENDING_CLEAR = False
+        finally:
+            _ASR_INFERENCE_LOCK.release()
 
 
 def memory_available_bytes() -> int:
