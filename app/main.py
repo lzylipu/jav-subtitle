@@ -1183,4 +1183,4 @@ def health():
             conn.execute("SELECT 1").fetchone()
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(503, f"数据库不可用: {exc}") from exc
-    return {"ok": True, "version": "3.13.6"}
+    return {"ok": True, "version": "3.13.7"}

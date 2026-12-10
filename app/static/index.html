@@ -227,7 +227,10 @@ td.msg{overflow-wrap:anywhere;color:var(--muted)}
 :root[data-theme="dark"] .b-pend{color:#fbbf24}:root[data-theme="dark"] .b-new{color:#a5b4fc}
 .prog{height:6px;background:var(--field);border-radius:4px;overflow:hidden;margin-top:6px}
 .prog i{display:block;height:100%;background:var(--accent)}
-.pager{display:flex;gap:8px;align-items:center;margin-top:12px;font-size:13px;color:var(--muted);flex:none}
+/* 不再有分页条：列表在自己框里滚，滚到底自动续。
+   这行小字只报「共 N 条 / 已加载 M 条」，比翻页数字有用，也不占横向空间 */
+.scrollHint{margin:6px 2px 0;font-size:12px;color:var(--muted);flex:none;min-height:0}
+.scrollHint:empty{display:none}
 form{display:grid;grid-template-columns:1fr;gap:12px;max-width:100%;min-width:0}
 /* 设置页一律单列纵向排：所有分组卡片从上到下依次排，卡片内部也一行一项，不做横向分栏 */
 #setCards{display:grid;grid-template-columns:minmax(0,1fr);gap:14px}
@@ -298,8 +301,12 @@ pre.help{background:var(--field);border:1px solid var(--line);border-radius:16px
   .libBar>button{min-width:0;padding:0 6px;overflow:hidden;text-overflow:ellipsis}
 }
 @media(max-width:760px){
+  /* 手机端两个列表统一 10 行：行高和表头高写在变量里，表格容器按它算固定高度。
+     行高锁死（tr{height:var(--rowh)}）才能保证「一眼就是 10 行」。
+     +2px 是容器上下边框，少算这一下就只剩 9 行多一点（实测踩过） */
+  :root{--rowh:40px;--thead:34px}
   .shell{grid-template-columns:1fr}
-  /* 窄屏才上下堆：媒体库固定高度自己滚，任务吃剩余高度 */
+  /* 窄屏才上下堆：两块都是固定 10 行高，多的在各自框里滚 */
   .stack{flex:1 1 auto;display:flex;flex-direction:column}
   #jobsView{flex:1 1 auto;min-height:0}
   aside{position:static;flex:none;height:auto;margin:8px 8px 0;padding:10px}
@@ -320,9 +327,17 @@ pre.help{background:var(--field);border:1px solid var(--line);border-radius:16px
   table{min-width:680px}
   /* 目录表默认 table-layout:fixed + 280px 最小宽，手机上会把「已完成/未处理/队列」压成省略号 */
   #libView table{min-width:460px}
-  /* 手机：目录列表和任务列表各自在自己框里滚，2000 个目录/任务也不会把页面拉长到滑不到底 */
-  #libView{flex:0 0 auto;height:clamp(220px,40vh,330px)}
-  #libView .tablewrap,#jobsView .tablewrap{flex:1 1 auto;overflow:auto;max-height:none}
+  /* 手机：两个列表各固定 10 行高，多出来的在框里滚（不再翻页，也不让整页被 2000 条拉长）。
+     行高行内锁死（--rowh），行数才数得准：任务行的「路径第二行」和进度条在手机上隐掉，
+     百分比数字本身还在，看不出来少东西 */
+  #libView{flex:0 0 auto;height:auto}
+  #jobsView{flex:0 0 auto}
+  #libView .tablewrap,#jobsView .tablewrap{flex:0 0 auto;overflow:auto;max-height:none;
+    height:calc(10 * var(--rowh) + var(--thead) + 2px)}
+  #libView th,#jobsView th{height:var(--thead);padding:0 8px;font-size:11.5px;vertical-align:middle}
+  #libView tbody tr,#jobsView tbody tr{height:var(--rowh)}
+  #libView td,#jobsView td{padding:0 8px;vertical-align:middle}
+  #jobsView td.path .hint,#jobsView .prog{display:none}
   #libView,#jobsView{min-height:0}
   .bar{gap:6px}
   /* 只给设置页那种「按钮 + 输入框」的 .bar 限尺寸，任务栏/媒体库栏走自己的栅格（见 <=1024 那块） */
@@ -464,11 +479,7 @@ pre.help{background:var(--field);border:1px solid var(--line);border-radius:16px
       <thead><tr><th>视频</th><th>状态</th><th>阶段 / 进度</th><th>消息</th><th class="act">操作</th></tr></thead>
       <tbody id="rows"></tbody>
     </table></div>
-    <div class="pager">
-      <button class="ghost mini" id="prev">上一页</button>
-      <span id="pageInfo"></span>
-      <button class="ghost mini" id="next">下一页</button>
-    </div>
+    <p class="scrollHint" id="jobsMoreHint"></p>
   </div>
   </section>
 
@@ -712,7 +723,7 @@ pre.help{background:var(--field);border:1px solid var(--line);border-radius:16px
 </main>
 <script>
 const $ = id => document.getElementById(id);
-const state = {page:1, size:50, total:0, libPath:'', libRoot:'', view:'stack'};
+const state = {pages:1, total:0, jobs:[], libPath:'', libRoot:'', view:'stack'};
 // 操作反馈走 toast：不会被 4 秒一次的 refreshStats 冲掉，成功失败一眼能看清，3 秒后自动消失
 function toast(msg, kind = 'ok', ms) {
   const box = $('toasts');
@@ -817,39 +828,105 @@ async function refreshStats() {
   } catch (e) { toast('统计读取失败：' + e.message, 'err'); }
 }
 
-async function refreshJobs() {
-  const params = new URLSearchParams({page: state.page, size: state.size});
+// 任务列表不再分页：列表在自己框里滚，滚到底自动续下一页（append）。
+// 一次取 200 条是接口上限；2000 条一次性渲染会把手机浏览器卡住。
+const JOB_PAGE = 200;
+let _jobsBusy = false, _jobsQueued = false;
+
+function jobsQuery(page) {
+  const params = new URLSearchParams({page, size: JOB_PAGE});
   const st = $('statusFilter').value, sg = $('stageFilter').value;
   if (st) params.set('status', st);
   if (sg) params.set('stage', sg);
-  try {
-    const data = await api('/api/jobs?' + params);
-    // 恢复的页码可能已经超出（任务变少了），自动退回第一页，别给人看空表
-    if (!data.items.length && state.page > 1) { state.page = 1; return refreshJobs(); }
-    state.total = data.total;
-    $('rows').innerHTML = data.items.map(j => {
-      const name = j.video_path.split('/').pop();
-      const pct = Math.max(0, Math.min(100, j.progress || 0));
-      const msg = j.error || j.message || '';
-      return `<tr>
-        <td class="path"><span class="ellip" title="${esc(j.video_path)}">${esc(name)}</span>
-          <span class="hint ellip" title="${esc(j.video_path)}">${esc(j.video_path)}</span></td>
-        <td><span class="badge ${statusClass(j.status)}">${statusText(j.status)}</span></td>
-        <td>${stageText(j.stage)} ${pct}%<div class="prog"><i style="width:${pct}%"></i></div></td>
-        <td class="msg"><span class="ellip" title="${esc(msg)}">${esc(msg)}</span></td>
-        <td class="act">
-          <button class="ghost mini" onclick="showLog(${j.id})">记录</button>
-          ${j.status === 'failed' ? `<button class="mini" onclick="retry(${j.id})">重试</button>` : ''}
-          <button class="ghost mini" onclick="delJob(${j.id})" title="删任务，连带删掉它产出的音频和字幕">删除</button>
-        </td></tr>`;
-    }).join('') || '<tr><td class="empty" colspan="5">暂无任务，先到「媒体库」选目录加入队列</td></tr>';
-    const pages = Math.max(1, Math.ceil(data.total / state.size));
-    $('pageInfo').textContent = `第 ${state.page} / ${pages} 页 · 共 ${data.total} 条`;
-    $('prev').disabled = state.page <= 1;
-    $('next').disabled = state.page >= pages;
-    saveUi();
-  } catch (e) { toast('任务列表读取失败：' + e.message, 'err'); }
+  return params;
 }
+
+function jobRowHtml(j) {
+  const name = j.video_path.split('/').pop();
+  const pct = Math.max(0, Math.min(100, j.progress || 0));
+  const msg = j.error || j.message || '';
+  return `<tr>
+    <td class="path"><span class="ellip" title="${esc(j.video_path)}">${esc(name)}</span>
+      <span class="hint ellip" title="${esc(j.video_path)}">${esc(j.video_path)}</span></td>
+    <td><span class="badge ${statusClass(j.status)}">${statusText(j.status)}</span></td>
+    <td>${stageText(j.stage)} ${pct}%<div class="prog"><i style="width:${pct}%"></i></div></td>
+    <td class="msg"><span class="ellip" title="${esc(msg)}">${esc(msg)}</span></td>
+    <td class="act">
+      <button class="ghost mini" onclick="showLog(${j.id})">记录</button>
+      ${j.status === 'failed' ? `<button class="mini" onclick="retry(${j.id})">重试</button>` : ''}
+      <button class="ghost mini" onclick="delJob(${j.id})" title="删任务，连带删掉它产出的音频和字幕">删除</button>
+    </td></tr>`;
+}
+
+function syncJobsHint(loaded, total) {
+  const el = $('jobsMoreHint');
+  if (!total) { el.textContent = ''; return; }
+  el.textContent = loaded >= total
+    ? `共 ${total} 条，已全部显示`
+    : `共 ${total} 条，已显示 ${loaded} 条 · 往下滚自动续`;
+}
+
+// pages = 要几页（默认沿用当前已加载的页数，4 秒轮询刷新时不要把用户滚出来的东西丢掉）
+async function refreshJobs(opts = {}) {
+  if (_jobsBusy) { _jobsQueued = true; return; }   // 正在刷：记一笔，这一轮完了再补
+  _jobsBusy = true;
+  const want = Math.max(1, opts.pages || state.pages || 1);
+  try {
+    let total = 0, items = [];
+    for (let p = 1; p <= want; p++) {
+      const data = await api('/api/jobs?' + jobsQuery(p));
+      total = data.total;
+      items = items.concat(data.items);
+      if (!data.items.length || items.length >= total) break;
+    }
+    state.total = total;
+    state.jobs = items;
+    state.pages = Math.max(1, Math.ceil(items.length / JOB_PAGE));
+    // 4 秒轮询一次；内容没变就别重建 DOM —— 几百行的表格每 4 秒重建一次，
+    // 手机上滚到一半会掉帧，而且正在点的按钮会突然变成新节点
+    const sig = items.map(j => j.id + ':' + j.status + ':' + (j.progress || 0) + ':' + (j.error || '') + ':' + (j.message || '')).join('|');
+    if (opts.force || sig !== state.jobsSig) {
+      state.jobsSig = sig;
+      $('rows').innerHTML = items.length
+        ? items.map(jobRowHtml).join('')
+        : '<tr><td class="empty" colspan="5">暂无任务，先到「媒体库」选目录加入队列</td></tr>';
+    }
+    syncJobsHint(items.length, total);
+    saveUi();
+    // 刷新期间用户可能已经滚到底了，滚动事件不会重放：这里补一次
+    const wrap = $('jobsView').querySelector('.tablewrap');
+    if (wrap && items.length < total && wrap.scrollTop + wrap.clientHeight >= wrap.scrollHeight - 80) {
+      setTimeout(() => loadMoreJobs(wrap), 0);
+    }
+  } catch (e) { toast('任务列表读取失败：' + e.message, 'err'); }
+  finally {
+    _jobsBusy = false;
+    if (_jobsQueued) { _jobsQueued = false; refreshJobs({pages: state.pages}); }
+  }
+}
+
+// 滚到底（差 80px 内）就续一页。页内内容本来就只在自己框里滚，所以不会牵连整页
+async function loadMoreJobs(wrap) {
+  if (!state.total || state.jobs.length >= state.total) return;
+  if (wrap.scrollTop + wrap.clientHeight < wrap.scrollHeight - 80) return;
+  if (_jobsBusy) { setTimeout(() => loadMoreJobs(wrap), 300); return; }   // 正在刷新，等它完再来
+  _jobsBusy = true;
+  try {
+    const data = await api('/api/jobs?' + jobsQuery(state.pages + 1));
+    if (!data.items.length) { state.total = state.jobs.length; syncJobsHint(state.jobs.length, state.total); return; }
+    state.jobs = state.jobs.concat(data.items);
+    state.pages += 1;
+    state.total = data.total;
+    $('rows').insertAdjacentHTML('beforeend', data.items.map(jobRowHtml).join(''));
+    state.jobsSig = state.jobs.map(j => j.id + ':' + j.status + ':' + (j.progress || 0) + ':' + (j.error || '') + ':' + (j.message || '')).join('|');
+    syncJobsHint(state.jobs.length, state.total);
+  } catch (e) { /* 滚动续页失败不打断用户，下一次滚动再试 */ }
+  finally { _jobsBusy = false; }
+}
+$('jobsView').querySelector('.tablewrap').addEventListener('scroll', e => {
+  const wrap = e.currentTarget;
+  loadMoreJobs(wrap);
+}, {passive: true});
 
 async function loadLibrary(path) {
   try {
@@ -1002,7 +1079,6 @@ function saveUi() {
       libPath: state.libPath || '',
       status: $('statusFilter').value,
       stage: $('stageFilter').value,
-      page: state.page || 1,
     });
     if (snap === _uiSnap) return;   // 每 4 秒刷新也会走到这，值没变就不写盘
     _uiSnap = snap;
@@ -1030,9 +1106,13 @@ $('tabSet').onclick = () => {
   loadSettings().catch(e => toast('设置读取失败：' + e.message, 'err'));
   loadAi().catch(e => toast('接入信息读取失败：' + e.message, 'err'));
 };
-for (const id of ['statusFilter', 'stageFilter']) $(id).onchange = () => { state.page = 1; refreshJobs(); };
-$('prev').onclick = () => { if (state.page > 1) { state.page--; refreshJobs(); } };
-$('next').onclick = () => { state.page++; refreshJobs(); };
+// 换筛选就从头拉：原来的滚动深度对不上新筛选了，滚回顶部
+for (const id of ['statusFilter', 'stageFilter']) $(id).onchange = () => {
+  state.pages = 1;
+  const wrap = $('jobsView').querySelector('.tablewrap');
+  if (wrap) wrap.scrollTop = 0;
+  refreshJobs({pages: 1});
+};
 $('libUp').onclick = async () => {
   const lib = await api('/api/library?path=' + encodeURIComponent(state.libPath));
   loadLibrary(lib.parent || '');
@@ -1547,7 +1627,6 @@ $('scrapeTest').onclick = async () => {
   if (saved) {
     if (saved.status) $('statusFilter').value = saved.status;
     if (saved.stage) $('stageFilter').value = saved.stage;
-    state.page = Math.max(1, parseInt(saved.page, 10) || 1);
   }
   const view = saved && VIEWS[saved.view] ? saved.view : 'stack';
   show(view);

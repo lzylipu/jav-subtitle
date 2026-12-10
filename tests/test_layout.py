@@ -99,12 +99,13 @@ class ShellFillsWidthTest(unittest.TestCase):
         page = html()
         self.assertIn(".stack{flex:1 1 auto;min-height:0;display:grid;", page)
         self.assertIn("grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:12px}", page)
-        # 窄屏落到上下堆：媒体库固定高度自己滚，任务吃剩余高度
+        # 窄屏落到上下堆：两块固定的 10 行高表格（见 test_mobile_lists_are_exactly_ten_rows）
         self.assertIn(".stack{flex:1 1 auto;display:flex;flex-direction:column}", page)
-        self.assertIn("#libView{flex:0 0 auto;height:clamp(", page)
-        self.assertIn("#jobsView{flex:1 1 auto;min-height:0}", page)
+        self.assertIn("#libView{flex:0 0 auto;height:auto}", page)
+        self.assertIn("#jobsView{flex:0 0 auto}", page)
         # 桌面不许有固定高度把媒体库压成一条
         self.assertNotIn("#libView{flex:0 0 auto;height:clamp(240px,38vh", page)
+        self.assertNotIn("height:clamp(220px,40vh,330px)", page)
 
     def test_jobs_toolbar_is_three_buttons_and_two_filters(self):
         """任务栏只留 启动 / 终止 / 重试 + 两个下拉。
@@ -145,7 +146,7 @@ class ShellFillsWidthTest(unittest.TestCase):
         self.assertIn(".libBar>button{display:inline-flex;align-items:center;justify-content:center;\n"
                       "  height:38px;", page)
         # 窄屏：三按钮三等分一行 + 两下拉二等分一行，媒体库 2×2
-        narrow = page[page.index("@media(max-width:1024px){"):page.index("@media(max-width:760px){\n  .shell")]
+        narrow = page[page.index("@media(max-width:1024px){"):page.index("@media(max-width:760px){\n  /* 手机端两个列表")]
         self.assertIn(".bar.jobBar{grid-template-columns:repeat(6,minmax(0,1fr));", narrow)
         self.assertIn(".jobBar>button{grid-column:span 2;min-width:0;", narrow)
         self.assertIn(".jobBar>select{grid-column:span 3;", narrow)
@@ -155,6 +156,40 @@ class ShellFillsWidthTest(unittest.TestCase):
         # 用双类压过基础 .bar{display:flex}，否则 grid 根本生效不了（踩过一次）
         self.assertNotIn("\n.jobBar{display:grid", page)
         self.assertNotIn("\n.libBar{display:flex", page)
+
+    def test_no_pagination_in_jobs_list(self):
+        """任务列表不要「上一页/下一页」：改成框内滚动 + 滚到底自动续。
+
+        用户原话：「不要再有下一页了……内容多的话就在这十行这，然后就开始有这种下滑」。
+        """
+        page = html()
+        self.assertNotIn('class="pager"', page)
+        self.assertNotIn('id="pageInfo"', page)
+        self.assertNotIn('<button class="ghost mini" id="prev">', page)
+        self.assertNotIn('<button class="ghost mini" id="next">', page)
+        self.assertNotIn(".pager{", page)
+        # 续页靠滚动事件的 append，不许再写回 innerHTML 把滚出来的丢掉
+        self.assertIn("async function loadMoreJobs(wrap)", page)
+        self.assertIn("$('rows').insertAdjacentHTML('beforeend'", page)
+        self.assertIn("addEventListener('scroll'", page)
+        self.assertIn('id="jobsMoreHint"', page)
+
+    def test_mobile_lists_are_exactly_ten_rows(self):
+        """手机端两个列表固定 10 行高，内容多就在框里滚。
+
+        高度必须由变量算：行高锁死 + 表头高 + 2px 容器边框，
+        少算边框那条就只剩 9 行多（实测 436px 里 10 行差 4px 塞不下）。
+        """
+        page = html()
+        narrow = page[page.index("@media(max-width:760px){"):]
+        self.assertIn(":root{--rowh:40px;--thead:34px}", narrow)
+        self.assertIn("height:calc(10 * var(--rowh) + var(--thead) + 2px)", narrow)
+        self.assertIn("#libView th,#jobsView th{height:var(--thead);", narrow)
+        self.assertIn("#libView tbody tr,#jobsView tbody tr{height:var(--rowh)}", narrow)
+        # 手机上任务行的第二行路径和进度条要隐掉，行高才锁得住
+        self.assertIn("#jobsView td.path .hint,#jobsView .prog{display:none}", narrow)
+        self.assertIn("#libView{flex:0 0 auto;height:auto}", narrow)
+        self.assertIn("#jobsView{flex:0 0 auto}", narrow)
 
     def test_purge_button_lives_in_library_toolbar(self):
         """失效记录是索引的事：按钮在媒体库里，跟「索引」同一栏，紧挨着汇总数字"""
