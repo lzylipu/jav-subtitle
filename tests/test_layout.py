@@ -100,9 +100,9 @@ class ShellFillsWidthTest(unittest.TestCase):
         self.assertIn(".stack{flex:1 1 auto;min-height:0;display:grid;", page)
         self.assertIn("grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:12px}", page)
         # 窄屏落到上下堆：两块固定的 10 行高表格（见 test_mobile_lists_are_exactly_ten_rows）
-        self.assertIn(".stack{flex:1 1 auto;display:flex;flex-direction:column}", page)
+        self.assertIn(".stack{flex:0 0 auto;display:flex;flex-direction:column}", page)
         self.assertIn("#libView{flex:0 0 auto;height:auto}", page)
-        self.assertIn("#jobsView{flex:0 0 auto}", page)
+        self.assertIn("#jobsView{flex:0 0 auto;min-height:0;height:auto}", page)
         # 桌面不许有固定高度把媒体库压成一条
         self.assertNotIn("#libView{flex:0 0 auto;height:clamp(240px,38vh", page)
         self.assertNotIn("height:clamp(220px,40vh,330px)", page)
@@ -142,7 +142,7 @@ class ShellFillsWidthTest(unittest.TestCase):
                       "  height:38px;min-width:84px;padding:0 14px;font-size:14px;", page)
         self.assertIn(".jobBar>select{height:38px;min-width:0;width:auto;padding:0 10px;font-size:14px}", page)
         # 媒体库栏：同一高度，桌面一行排开
-        self.assertIn(".bar.libBar{display:flex;gap:6px;align-items:stretch;margin:6px 0}", page)
+        self.assertIn(".bar.libBar{display:flex;gap:6px;align-items:stretch;margin:0 0 8px}", page)
         self.assertIn(".libBar>button{display:inline-flex;align-items:center;justify-content:center;\n"
                       "  height:38px;", page)
         # 窄屏：三按钮三等分一行 + 两下拉二等分一行，媒体库 2×2
@@ -189,17 +189,68 @@ class ShellFillsWidthTest(unittest.TestCase):
         # 手机上任务行的第二行路径和进度条要隐掉，行高才锁得住
         self.assertIn("#jobsView td.path .hint,#jobsView .prog{display:none}", narrow)
         self.assertIn("#libView{flex:0 0 auto;height:auto}", narrow)
-        self.assertIn("#jobsView{flex:0 0 auto}", narrow)
+        self.assertIn("#jobsView{flex:0 0 auto;min-height:0;height:auto}", narrow)
+
+    def test_list_bottom_fades_instead_of_hard_cut(self):
+        """列表超出一屏时底部渐隐，不让最后一行被硬切成半行。
+
+        左栏行高 44、右栏 57，同一个框高下切的位置天然不一样，看着就是
+        「一边多露半行、一边刚好收在行底」的参差。渐隐之后两边都是「下面还有」。
+        只有真溢出才渐隐，否则最后一行会被弄虚。
+        """
+        page = html()
+        self.assertIn(".tablewrap.more table{-webkit-mask-image:linear-gradient(to bottom,"
+                      "#000 calc(100% - 22px),transparent 100%);", page)
+        self.assertIn("function syncFade()", page)
+        self.assertIn("wrap.classList.toggle('more', wrap.scrollHeight > wrap.clientHeight + 2)", page)
+        # 三处接线：任务渲染后、媒体库渲染后、滚动/改窗口大小时
+        self.assertIn("syncJobsHint(items.length, total);\n    syncFade();", page)
+        self.assertIn("syncFade();\n    $('checkAll').checked = false;", page)
+        self.assertIn("addEventListener('resize', () => syncFade())", page)
+
+    def test_both_panes_share_one_vertical_rhythm(self):
+        """两栏从上到下必须是同一套节奏：标题行 28 → 工具栏 38 → 次要行 24 → 表格。
+
+        用户实测骂过：「左边高右边低……是不是按钮统一放在一条线上」「下面底部
+        你要不就都顶格、要不都有个多少条」。原因是左栏多了 infoLine + crumb 两行、
+        右栏底部多一行 scrollHint，表格顶边就差 37px（1280 下 76px）。
+        """
+        page = html()
+        # 标题行固定高 + 说明只许一行（换行会把工具栏顶下去）
+        self.assertIn(".paneHead{display:flex;align-items:baseline;gap:10px;flex-wrap:nowrap;\n"
+                      "  height:28px;min-height:28px;margin:0 0 8px;overflow:hidden}", page)
+        self.assertIn("white-space:nowrap;overflow:hidden;text-overflow:ellipsis}", page)
+        # 两个工具栏上下留白一致（之前 6px vs 10px，差 4px）
+        self.assertIn(".bar.jobBar{display:grid;grid-template-columns:auto auto auto "
+                      "minmax(0,1fr) minmax(0,1fr);\n  gap:8px;align-items:stretch;margin:0 0 8px}", page)
+        self.assertIn(".bar.libBar{display:flex;gap:6px;align-items:stretch;margin:0 0 8px}", page)
+        # 次要行两栏都有、都是 24px
+        self.assertIn(".metaRow{display:flex;align-items:center;gap:8px;height:24px;min-height:24px;", page)
+        self.assertNotIn('class="infoLine"', page)
+        self.assertNotIn('class="scrollHint"', page)
+        # 两栏各一个 metaRow，且都在表格前面（不许有一栏把提示放表格后面）
+        for pane_id in ('libView', 'jobsView'):
+            start = page.index('<div id="%s"' % pane_id)
+            end = page.index('</div>\n  </div>', start)
+            block = page[start:end]
+            self.assertEqual(block.count('class="metaRow"'), 1, '%s 只能有一行次要信息' % pane_id)
+            self.assertLess(block.index('class="metaRow"'), block.index('class="tablewrap"'),
+                            '%s 的次要行必须在表格之前' % pane_id)
+            self.assertEqual(block.count('class="tablewrap"'), 1)
+        # 手机上 stack 不许 flex:1（会把任务卡片拉满整屏，卡片底下一大片空白）
+        narrow = page[page.index("@media(max-width:760px){"):]
+        self.assertIn(".stack{flex:0 0 auto;display:flex;flex-direction:column}", narrow)
+        self.assertIn("#jobsView{flex:0 0 auto;min-height:0;height:auto}", narrow)
 
     def test_purge_button_lives_in_library_toolbar(self):
         """失效记录是索引的事：按钮在媒体库里，跟「索引」同一栏，紧挨着汇总数字"""
         page = html()
         start = page.index('<div id="libView"')
-        end = page.index('<div class="crumb"', start)
+        end = page.index('<div class="tablewrap">', start)
         block = page[start:end]
         self.assertIn('id="purgeRemoved"', block)
         self.assertIn('id="reindex"', block)
-        self.assertIn('<div class="infoLine">', block, "要和汇总数字同一行，不占按钮排")
+        self.assertIn('<div class="metaRow">', block, "要和路径同一行，不占按钮排")
 
     def test_default_password_banner_can_actually_hide(self):
         """横幅用了 display:flex，hidden 属性会被 CSS 盖住 —— 改完口令也消失不了。

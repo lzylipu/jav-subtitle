@@ -64,35 +64,44 @@ main{padding:12px 16px 16px 12px;min-width:0;display:flex;flex-direction:column;
 .stack{flex:1 1 auto;min-height:0;display:grid;
   grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:12px}
 #libView,#jobsView{min-height:0;height:100%;overflow:hidden}
-/* 标题和说明同一行（.paneHead），少占一行高度 */
-.paneHead{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:6px}
-.paneHead h2{margin:0}
-.paneHead .hint{flex:1 1 auto;min-width:0}
-/* 媒体库这一块高度是固定的：标题/说明/工具栏/路径各占一行，剩下的才给表格。
-   工具栏和路径的上下留白压到 8px，不然 900px 高的屏上表格只剩表头 */
-#libView .bar{margin:6px 0}
+/* ── 两栏同一条垂直基线（用户骂过「左边高右边低」「按钮不在一条线上」）───────
+   每一栏从上到下的节奏必须完全一致，行数也一样：
+     ① paneHead   标题 + 说明   固定 28px（说明单行省略，绝不换行）
+     ② bar        工具栏         38px，上下留白 8px
+     ③ metaRow    次要信息行      24px（左=路径+汇总+清失效，右=共 N 条）
+     ④ tablewrap  表格           吃掉剩余高度，两栏底边天然齐平
+   任何一栏多一行、少一行，表格顶边就错位，看着就是「参差」。改之前先数行数。 */
+.paneHead{display:flex;align-items:baseline;gap:10px;flex-wrap:nowrap;
+  height:28px;min-height:28px;margin:0 0 8px;overflow:hidden}
+.paneHead h2{flex:none;margin:0;line-height:28px}
+/* 说明只许一行：左栏桌面只有 ~348px，允许它换行会把整个工具栏往下顶、跟右栏错位 */
+.paneHead .hint{flex:1 1 auto;min-width:0;line-height:28px;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 
 /* ── 工具栏排版（桌面 / 手机同一套尺寸，只有分行方式不同）──────────────
    铁律：同一行的按钮和下拉必须同高（38px）、同间距（8px）、同字号。
    之前按钮按文字长短各自撑宽（「启动」窄「重试全部失败」宽），手机上看着参差不齐 */
 /* 用 .bar.xxx 双类，压过后面基础样式里的 .bar{display:flex} */
 .bar.jobBar{display:grid;grid-template-columns:auto auto auto minmax(0,1fr) minmax(0,1fr);
-  gap:8px;align-items:stretch;margin:10px 0}
+  gap:8px;align-items:stretch;margin:0 0 8px}
 /* 三个键等宽：文字都两字，min-width 兜住，谁也不会比谁胖 */
 .jobBar>button{display:inline-flex;align-items:center;justify-content:center;
   height:38px;min-width:84px;padding:0 14px;font-size:14px;white-space:nowrap}
 .jobBar>select{height:38px;min-width:0;width:auto;padding:0 10px;font-size:14px}
 /* 媒体库四个按钮：左栏桌面只有 ~348px，必须排一行（换行等于白吃一行表格高度） */
-.bar.libBar{display:flex;gap:6px;align-items:stretch;margin:6px 0}
+.bar.libBar{display:flex;gap:6px;align-items:stretch;margin:0 0 8px}
 .libBar>button{display:inline-flex;align-items:center;justify-content:center;
   height:38px;padding:0 9px;font-size:14px;white-space:nowrap}
-/* 汇总行：文字 + 「删除已失效 N」并排一行，不占按钮那一排的位置 */
-.infoLine{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 2px}
-.infoLine .hint{min-width:0}
-.infoLine button{flex:none}
+/* 次要信息行：左栏 路径 + 汇总 + 「删除已失效 N」，右栏 「共 N 条」。两栏都是这一行 */
+.metaRow{display:flex;align-items:center;gap:8px;height:24px;min-height:24px;
+  margin:0 0 8px;font-size:12px;color:var(--muted);overflow:hidden}
+.metaRow .crumb{flex:1 1 auto;min-width:0;margin:0;font-size:12px;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.metaRow .hint{flex:1 1 auto;min-width:0;font-size:12px;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.metaRow button{flex:none;height:24px;padding:0 8px;font-size:12px;line-height:1}
 /* 和 .banner 同一个坑：一旦给按钮写了 display，UA 的 [hidden] 就失效了。留一条兜底 */
-.infoLine button[hidden]{display:none !important}
-#libView .crumb{margin-bottom:6px}
+.metaRow button[hidden]{display:none !important}
 #libView h2{margin-bottom:2px}
 #jobsView{min-height:0}
 /* 桌面两栏时两块都是满高的，不需要额外 flex 曲线 */
@@ -214,6 +223,11 @@ th,td{padding:9px 12px;text-align:left;vertical-align:top;border-bottom:1px soli
 td.empty{padding:28px 12px;text-align:center;color:var(--muted)}
 th{background:var(--field);color:var(--muted);font-weight:600;font-size:12px;position:sticky;top:0;z-index:1;backdrop-filter:blur(12px) saturate(160%)}
 tbody tr:last-child td{border-bottom:0}
+/* 列表比框高时，底部最后一行会被硬切成半行；左栏行高 44、右栏 57，切的位置天然不一样，
+   看着就是「一边多露半行、一边刚好收在行底」。给内容加一层 22px 渐隐，
+   两栏都是「下面还有、往下滚」的同一个观感，半行也不会突兀地断在那里 */
+.tablewrap.more table{-webkit-mask-image:linear-gradient(to bottom,#000 calc(100% - 22px),transparent 100%);
+  mask-image:linear-gradient(to bottom,#000 calc(100% - 22px),transparent 100%)}
 tbody tr:hover td{background:var(--field)}
 td.path{overflow-wrap:anywhere;word-break:break-all}
 td.msg{overflow-wrap:anywhere;color:var(--muted)}
@@ -227,10 +241,6 @@ td.msg{overflow-wrap:anywhere;color:var(--muted)}
 :root[data-theme="dark"] .b-pend{color:#fbbf24}:root[data-theme="dark"] .b-new{color:#a5b4fc}
 .prog{height:6px;background:var(--field);border-radius:4px;overflow:hidden;margin-top:6px}
 .prog i{display:block;height:100%;background:var(--accent)}
-/* 不再有分页条：列表在自己框里滚，滚到底自动续。
-   这行小字只报「共 N 条 / 已加载 M 条」，比翻页数字有用，也不占横向空间 */
-.scrollHint{margin:6px 2px 0;font-size:12px;color:var(--muted);flex:none;min-height:0}
-.scrollHint:empty{display:none}
 form{display:grid;grid-template-columns:1fr;gap:12px;max-width:100%;min-width:0}
 /* 设置页一律单列纵向排：所有分组卡片从上到下依次排，卡片内部也一行一项，不做横向分栏 */
 #setCards{display:grid;grid-template-columns:minmax(0,1fr);gap:14px}
@@ -294,7 +304,7 @@ pre.help{background:var(--field);border:1px solid var(--line);border-radius:16px
 /* 平板 / 窄桌面（<=1024）：面板被侧边栏挤窄了，工具栏按手机那套分行，
    否则五个控件在 grid 里互相压（实测 768 宽时下拉直接重叠 -124px） */
 @media(max-width:1024px){
-  .bar.jobBar{grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;margin:8px 0}
+  .bar.jobBar{grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;margin:0 0 8px}
   .jobBar>button{grid-column:span 2;min-width:0;padding:0 4px}
   .jobBar>select{grid-column:span 3;padding:0 8px}
   .bar.libBar{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
@@ -306,9 +316,10 @@ pre.help{background:var(--field);border:1px solid var(--line);border-radius:16px
      +2px 是容器上下边框，少算这一下就只剩 9 行多一点（实测踩过） */
   :root{--rowh:40px;--thead:34px}
   .shell{grid-template-columns:1fr}
-  /* 窄屏才上下堆：两块都是固定 10 行高，多的在各自框里滚 */
-  .stack{flex:1 1 auto;display:flex;flex-direction:column}
-  #jobsView{flex:1 1 auto;min-height:0}
+  /* 窄屏才上下堆：两块都是固定 10 行高，多的在各自框里滚。
+     stack 不许 flex:1 —— 会把任务卡片拉满整屏，卡片底下一大片空白 */
+  .stack{flex:0 0 auto;display:flex;flex-direction:column}
+  #jobsView{flex:0 0 auto;min-height:0;height:auto}
   aside{position:static;flex:none;height:auto;margin:8px 8px 0;padding:10px}
   .brand{margin-bottom:10px}
   nav{flex-direction:row;overflow-x:auto;gap:4px;padding-bottom:2px}
@@ -331,7 +342,6 @@ pre.help{background:var(--field);border:1px solid var(--line);border-radius:16px
      行高行内锁死（--rowh），行数才数得准：任务行的「路径第二行」和进度条在手机上隐掉，
      百分比数字本身还在，看不出来少东西 */
   #libView{flex:0 0 auto;height:auto}
-  #jobsView{flex:0 0 auto}
   #libView .tablewrap,#jobsView .tablewrap{flex:0 0 auto;overflow:auto;max-height:none;
     height:calc(10 * var(--rowh) + var(--thead) + 2px)}
   #libView th,#jobsView th{height:var(--thead);padding:0 8px;font-size:11.5px;vertical-align:middle}
@@ -430,19 +440,19 @@ pre.help{background:var(--field);border:1px solid var(--line);border-radius:16px
   <section id="stackView" class="stack">
   <div id="libView" class="pane">
     <div class="paneHead"><h2>媒体库</h2>
-      <p class="hint">索引只统计目录，勾选目录后点「批量加入队列」。</p></div>
+      <p class="hint" title="索引只统计目录，勾选目录后点「批量加入队列」。">索引只统计目录，勾选目录后点「批量加入队列」。</p></div>
     <div class="bar libBar">
       <button class="ghost" id="reindex" title="扫描当前目录，更新索引（有索引就是重建，没有就是新建）">索引</button>
       <button class="ghost" id="libUp" title="回到上一级目录">上一级</button>
       <button class="primary" id="enqueueSel" title="把勾选的目录里没处理过的视频批量加入队列">批量加入队列</button>
       <button class="ghost" id="cleanFromLib" title="清理当前目录的字幕和任务记录">清理</button>
     </div>
-    <div class="infoLine">
+    <div class="metaRow">
+      <div class="crumb" id="crumb"></div>
       <span class="hint" id="libInfo"></span>
       <button class="ghost mini" id="purgeRemoved" hidden
         title="索引里还在、硬盘上已经没有的条目：连残留任务、音频、字幕一起清掉">删除已失效</button>
     </div>
-    <div class="crumb" id="crumb"></div>
     <div class="tablewrap"><table>
       <colgroup><col style="width:34px"><col style="width:26%"><col style="width:14%"><col style="width:14%"><col style="width:18%"><col style="width:14%"><col style="width:14%"></colgroup>
       <thead><tr><th><input type="checkbox" id="checkAll" title="全选"></th><th>目录</th><th>视频</th><th>完成</th><th>未处理</th><th>队列</th><th>失效</th></tr></thead>
@@ -474,12 +484,12 @@ pre.help{background:var(--field);border:1px solid var(--line);border-radius:16px
         <option value="translate">翻译</option>
       </select>
     </div>
+    <div class="metaRow"><span class="hint" id="jobsMoreHint"></span></div>
     <div class="tablewrap"><table>
       <colgroup><col style="width:24%"><col style="width:8%"><col style="width:14%"><col><col style="width:120px"></colgroup>
       <thead><tr><th>视频</th><th>状态</th><th>阶段 / 进度</th><th>消息</th><th class="act">操作</th></tr></thead>
       <tbody id="rows"></tbody>
     </table></div>
-    <p class="scrollHint" id="jobsMoreHint"></p>
   </div>
   </section>
 
@@ -858,6 +868,13 @@ function jobRowHtml(j) {
     </td></tr>`;
 }
 
+// 内容溢出才渐隐；不满一框时渐隐会把最后一行也弄虚
+function syncFade() {
+  for (const wrap of document.querySelectorAll('#libView .tablewrap,#jobsView .tablewrap')) {
+    wrap.classList.toggle('more', wrap.scrollHeight > wrap.clientHeight + 2);
+  }
+}
+
 function syncJobsHint(loaded, total) {
   const el = $('jobsMoreHint');
   if (!total) { el.textContent = ''; return; }
@@ -892,6 +909,7 @@ async function refreshJobs(opts = {}) {
         : '<tr><td class="empty" colspan="5">暂无任务，先到「媒体库」选目录加入队列</td></tr>';
     }
     syncJobsHint(items.length, total);
+    syncFade();
     saveUi();
     // 刷新期间用户可能已经滚到底了，滚动事件不会重放：这里补一次
     const wrap = $('jobsView').querySelector('.tablewrap');
@@ -925,8 +943,11 @@ async function loadMoreJobs(wrap) {
 }
 $('jobsView').querySelector('.tablewrap').addEventListener('scroll', e => {
   const wrap = e.currentTarget;
+  syncFade();
   loadMoreJobs(wrap);
 }, {passive: true});
+// 窗口尺寸变了，能装几行也变了
+addEventListener('resize', () => syncFade());
 
 async function loadLibrary(path) {
   try {
@@ -949,6 +970,7 @@ async function loadLibrary(path) {
         <td class="num">${c.pending + c.running}${c.removed ? ` <span class="badge b-fail" title="源文件已删除、还没清掉的任务">${c.removed}</span>` : ''}</td>
         <td class="num">${c.missing ? `<span class="badge b-fail" title="索引里还在，但硬盘上已经没有这些文件">${c.missing}</span>` : '<span class="hint">—</span>'}</td>
       </tr>`).join('') || `<tr><td class="empty" colspan="7">这个目录下没有已索引的视频。先点「索引」。</td></tr>`;
+    syncFade();
     $('checkAll').checked = false;
     $('enqueueSel').disabled = true;
     $('libUp').disabled = (lib.path === lib.root);

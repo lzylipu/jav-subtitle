@@ -202,7 +202,7 @@ class FrontendWiringTests(unittest.TestCase):
         self.assertIn("$('purgeRemoved').textContent = `删除已失效 ${miss}`", self.page)
         self.assertIn("$('purgeRemoved').hidden = !miss", self.page)
         # 和 .banner 一样的坑：写了 display 就要给 [hidden] 兜底
-        self.assertIn(".infoLine button[hidden]{display:none", self.page)
+        self.assertIn(".metaRow button[hidden]{display:none", self.page)
 
     def test_library_has_missing_column(self):
         self.assertIn("<th>失效</th>", self.page)
