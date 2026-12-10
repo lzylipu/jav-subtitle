@@ -107,23 +107,54 @@ class ShellFillsWidthTest(unittest.TestCase):
         self.assertNotIn("#libView{flex:0 0 auto;height:clamp(240px,38vh", page)
 
     def test_jobs_toolbar_is_three_buttons_and_two_filters(self):
-        """任务栏只留 启动 / 终止 / 重试失败 + 两个下拉。
+        """任务栏只留 启动 / 终止 / 重试 + 两个下拉。
 
         去掉「停止」（语义和「终止」重叠）和「按路径搜索」（搜出来也只能点记录/删除，
         下面没有批量操作，等于多一个没人用的框）。「删除已失效」挪去媒体库那边。
+        「重试全部失败」长文案压成「重试」，三个键才等宽（手机上图省得参差不齐）。
         """
         page = html()
         start = page.index('<div id="jobsView"')
-        end = page.index('</div>', page.index('<div class="bar">', start))
-        bar = page[start:end]
+        bar_start = page.index('<div class="bar jobBar">', start)
+        bar = page[bar_start:page.index('</div>', bar_start)]
         self.assertIn('id="queueStart"', bar)
         self.assertIn('id="queueTerminate"', bar)
         self.assertIn('id="retryAll"', bar)
+        self.assertIn('>重试<', bar)
         self.assertIn('id="statusFilter"', bar)
         self.assertIn('id="stageFilter"', bar)
         self.assertNotIn('queueStop', page, "「停止」已从界面去掉")
         self.assertNotIn('id="search"', page, "搜索框已去掉")
         self.assertNotIn('id="purgeRemoved"', bar, "删除已失效不该在任务栏")
+
+    def test_toolbars_share_one_geometry(self):
+        """两个工具栏同一套尺寸：按钮和下拉同高 38px、间距 8px、按钮等宽。
+
+        用户实测骂过一次：「移动端那个启动/终止那些玩意儿还能大小不一样」——
+        按钮按文字长短各自撑宽 + 手机端 padding 被另一条规则盖掉，就参差不齐了。
+        """
+        page = html()
+        # 任务栏：桌面三个 auto 等宽键 + 两个各吃一份剩余宽度的下拉
+        self.assertIn(".bar.jobBar{display:grid;grid-template-columns:auto auto auto "
+                      "minmax(0,1fr) minmax(0,1fr);", page)
+        self.assertIn(".jobBar>button{display:inline-flex;align-items:center;justify-content:center;\n"
+                      "  height:38px;min-width:84px;padding:0 14px;font-size:14px;", page)
+        self.assertIn(".jobBar>select{height:38px;min-width:0;width:auto;padding:0 10px;font-size:14px}", page)
+        # 媒体库栏：同一高度，桌面一行排开
+        self.assertIn(".bar.libBar{display:flex;gap:6px;align-items:stretch;margin:6px 0}", page)
+        self.assertIn(".libBar>button{display:inline-flex;align-items:center;justify-content:center;\n"
+                      "  height:38px;", page)
+        # 窄屏：三按钮三等分一行 + 两下拉二等分一行，媒体库 2×2
+        narrow = page[page.index("@media(max-width:1024px){"):page.index("@media(max-width:760px){\n  .shell")]
+        self.assertIn(".bar.jobBar{grid-template-columns:repeat(6,minmax(0,1fr));", narrow)
+        self.assertIn(".jobBar>button{grid-column:span 2;min-width:0;", narrow)
+        self.assertIn(".jobBar>select{grid-column:span 3;", narrow)
+        self.assertIn(".bar.libBar{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}", narrow)
+        # 手机那条 .bar>.ghost 的 padding 规则不许再盖掉两个新工具栏
+        self.assertIn(".bar:not(.jobBar):not(.libBar)>.ghost,", page)
+        # 用双类压过基础 .bar{display:flex}，否则 grid 根本生效不了（踩过一次）
+        self.assertNotIn("\n.jobBar{display:grid", page)
+        self.assertNotIn("\n.libBar{display:flex", page)
 
     def test_purge_button_lives_in_library_toolbar(self):
         """失效记录是索引的事：按钮在媒体库里，跟「索引」同一栏，紧挨着汇总数字"""

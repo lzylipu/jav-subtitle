@@ -71,11 +71,22 @@ main{padding:12px 16px 16px 12px;min-width:0;display:flex;flex-direction:column;
 /* 媒体库这一块高度是固定的：标题/说明/工具栏/路径各占一行，剩下的才给表格。
    工具栏和路径的上下留白压到 8px，不然 900px 高的屏上表格只剩表头 */
 #libView .bar{margin:6px 0}
+
+/* ── 工具栏排版（桌面 / 手机同一套尺寸，只有分行方式不同）──────────────
+   铁律：同一行的按钮和下拉必须同高（38px）、同间距（8px）、同字号。
+   之前按钮按文字长短各自撑宽（「启动」窄「重试全部失败」宽），手机上看着参差不齐 */
+/* 用 .bar.xxx 双类，压过后面基础样式里的 .bar{display:flex} */
+.bar.jobBar{display:grid;grid-template-columns:auto auto auto minmax(0,1fr) minmax(0,1fr);
+  gap:8px;align-items:stretch;margin:10px 0}
+/* 三个键等宽：文字都两字，min-width 兜住，谁也不会比谁胖 */
+.jobBar>button{display:inline-flex;align-items:center;justify-content:center;
+  height:38px;min-width:84px;padding:0 14px;font-size:14px;white-space:nowrap}
+.jobBar>select{height:38px;min-width:0;width:auto;padding:0 10px;font-size:14px}
+/* 媒体库四个按钮：左栏桌面只有 ~348px，必须排一行（换行等于白吃一行表格高度） */
+.bar.libBar{display:flex;gap:6px;align-items:stretch;margin:6px 0}
+.libBar>button{display:inline-flex;align-items:center;justify-content:center;
+  height:38px;padding:0 9px;font-size:14px;white-space:nowrap}
 /* 汇总行：文字 + 「删除已失效 N」并排一行，不占按钮那一排的位置 */
-/* 左栏桌面只有 ~348px 宽（1440 屏）：按钮 padding 收紧一点，
-   四个按钮才排得下一行。排不下就换行，等于白占一行表格高度 */
-#libView .bar button{padding:8px 9px}
-#libView .bar{gap:6px}
 .infoLine{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 2px}
 .infoLine .hint{min-width:0}
 .infoLine button{flex:none}
@@ -277,6 +288,15 @@ pre.help{background:var(--field);border:1px solid var(--line);border-radius:16px
   aside{position:sticky;top:12px;align-self:start;height:calc(100vh - 24px);overflow-y:auto}
   main{height:100vh;overflow-y:auto}
 }
+/* 平板 / 窄桌面（<=1024）：面板被侧边栏挤窄了，工具栏按手机那套分行，
+   否则五个控件在 grid 里互相压（实测 768 宽时下拉直接重叠 -124px） */
+@media(max-width:1024px){
+  .bar.jobBar{grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;margin:8px 0}
+  .jobBar>button{grid-column:span 2;min-width:0;padding:0 4px}
+  .jobBar>select{grid-column:span 3;padding:0 8px}
+  .bar.libBar{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .libBar>button{min-width:0;padding:0 6px;overflow:hidden;text-overflow:ellipsis}
+}
 @media(max-width:760px){
   .shell{grid-template-columns:1fr}
   /* 窄屏才上下堆：媒体库固定高度自己滚，任务吃剩余高度 */
@@ -305,7 +325,9 @@ pre.help{background:var(--field);border:1px solid var(--line);border-radius:16px
   #libView .tablewrap,#jobsView .tablewrap{flex:1 1 auto;overflow:auto;max-height:none}
   #libView,#jobsView{min-height:0}
   .bar{gap:6px}
-  .bar>.ghost,.bar>.primary{padding:8px 11px;font-size:13px}
+  /* 只给设置页那种「按钮 + 输入框」的 .bar 限尺寸，任务栏/媒体库栏走自己的栅格（见 <=1024 那块） */
+  .bar:not(.jobBar):not(.libBar)>.ghost,
+  .bar:not(.jobBar):not(.libBar)>.primary{padding:8px 11px;font-size:13px}
   h2{font-size:16px}
   .pane>h2{margin:0 0 4px}
   .stats{grid-auto-flow:row;grid-template-columns:repeat(6,minmax(0,1fr));grid-auto-rows:50px;height:100px;flex:none}
@@ -394,10 +416,10 @@ pre.help{background:var(--field);border:1px solid var(--line);border-radius:16px
   <div id="libView" class="pane">
     <div class="paneHead"><h2>媒体库</h2>
       <p class="hint">索引只统计目录，勾选目录后点「批量加入队列」。</p></div>
-    <div class="bar">
-      <button class="ghost" id="reindex">索引</button>
-      <button class="ghost" id="libUp">上一级</button>
-      <button class="primary" id="enqueueSel">批量加入队列</button>
+    <div class="bar libBar">
+      <button class="ghost" id="reindex" title="扫描当前目录，更新索引（有索引就是重建，没有就是新建）">索引</button>
+      <button class="ghost" id="libUp" title="回到上一级目录">上一级</button>
+      <button class="primary" id="enqueueSel" title="把勾选的目录里没处理过的视频批量加入队列">批量加入队列</button>
       <button class="ghost" id="cleanFromLib" title="清理当前目录的字幕和任务记录">清理</button>
     </div>
     <div class="infoLine">
@@ -416,10 +438,10 @@ pre.help{background:var(--field);border:1px solid var(--line);border-radius:16px
   <div id="jobsView" class="pane">
     <div class="paneHead"><h2>任务</h2>
       <p class="hint">三阶段独立排队：抽音频 → 转写 → 翻译。单条片子内部严格顺序，不会出半截字幕。</p></div>
-    <div class="bar">
+    <div class="bar jobBar">
       <button class="primary" id="queueStart">启动</button>
       <button class="danger" id="queueTerminate">终止</button>
-      <button class="ghost" id="retryAll">重试全部失败</button>
+      <button class="ghost" id="retryAll" title="把所有失败的任务重新排进队列">重试</button>
       <select id="statusFilter">
         <option value="">全部状态</option>
         <option value="pending">待处理</option>
