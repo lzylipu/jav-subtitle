@@ -59,11 +59,11 @@ aside .foot{margin-top:auto;padding-top:10px}
 main{padding:12px 16px 16px 12px;min-width:0;display:flex;flex-direction:column;gap:12px}
 .pane{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;background:var(--glass);border:1px solid var(--line);border-radius:22px;padding:18px;backdrop-filter:blur(28px) saturate(160%);box-shadow:var(--shadow)}
 .pane[hidden]{display:none}
-#libView,#jobsView{flex:1 1 auto;min-height:0;overflow:hidden}
-/* 任务页只有一个页签：上面是媒体库（固定高度、自己滚），下面是任务列表（吃掉剩余高度）。
-   两块共用一页，不再左右分栏 —— 左边目录表在 13 寸屏上永远是挤的 */
-.stack{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;gap:12px}
-#libView{flex:0 0 auto;height:clamp(240px,38vh,320px)}
+/* 任务页：桌面是左右两栏（左媒体库 1fr / 右任务 2fr），两栏各自内部滚动、整页不滚。
+   窄屏（<=760px）才落成一上一下。桌面用户习惯了左右对照，别改回上下 */
+.stack{flex:1 1 auto;min-height:0;display:grid;
+  grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:12px}
+#libView,#jobsView{min-height:0;height:100%;overflow:hidden}
 /* 标题和说明同一行（.paneHead），少占一行高度 */
 .paneHead{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:6px}
 .paneHead h2{margin:0}
@@ -73,8 +73,9 @@ main{padding:12px 16px 16px 12px;min-width:0;display:flex;flex-direction:column;
 #libView .bar{margin:8px 0}
 #libView .crumb{margin-bottom:6px}
 #libView h2{margin-bottom:2px}
-#jobsView{flex:1 1 auto;min-height:0}
-.stack .pane{flex:1 1 auto;min-height:0}
+#jobsView{min-height:0}
+/* 桌面两栏时两块都是满高的，不需要额外 flex 曲线 */
+.stack .pane{min-height:0}
 #setView .pane, #logView{min-height:0}
 .lvl{font-size:11px;font-weight:600;padding:2px 8px;border-radius:999px;white-space:nowrap}
 .lvl.info{background:rgba(66,153,225,.16);color:#2b6cb0}
@@ -268,7 +269,9 @@ pre.help{background:var(--field);border:1px solid var(--line);border-radius:16px
 }
 @media(max-width:760px){
   .shell{grid-template-columns:1fr}
-  .stack{flex:1 1 auto}
+  /* 窄屏才上下堆：媒体库固定高度自己滚，任务吃剩余高度 */
+  .stack{flex:1 1 auto;display:flex;flex-direction:column}
+  #jobsView{flex:1 1 auto;min-height:0}
   aside{position:static;flex:none;height:auto;margin:8px 8px 0;padding:10px}
   .brand{margin-bottom:10px}
   nav{flex-direction:row;overflow-x:auto;gap:4px;padding-bottom:2px}
@@ -288,7 +291,7 @@ pre.help{background:var(--field);border:1px solid var(--line);border-radius:16px
   /* 目录表默认 table-layout:fixed + 280px 最小宽，手机上会把「已完成/未处理/队列」压成省略号 */
   #libView table{min-width:460px}
   /* 手机：目录列表和任务列表各自在自己框里滚，2000 个目录/任务也不会把页面拉长到滑不到底 */
-  #libView{height:clamp(220px,40vh,330px)}
+  #libView{flex:0 0 auto;height:clamp(220px,40vh,330px)}
   #libView .tablewrap,#jobsView .tablewrap{flex:1 1 auto;overflow:auto;max-height:none}
   #libView,#jobsView{min-height:0}
   .bar{gap:6px}
@@ -819,7 +822,7 @@ async function loadLibrary(path) {
         <td class="num">${c.done}</td>
         <td class="num"><span class="badge b-new">${c.new}</span>${c.missing ? ` <span class="badge b-fail" title="源文件已删除，索引还在">${c.missing} 失效</span>` : ''}</td>
         <td class="num">${c.pending + c.running}${c.removed ? ` <span class="badge b-fail" title="源文件已删除的任务">${c.removed}</span>` : ''}</td>
-      </tr>`).join('') || `<tr><td class="empty" colspan="6">这个目录下没有已索引的视频。先点「重新索引」。</td></tr>`;
+      </tr>`).join('') || `<tr><td class="empty" colspan="6">这个目录下没有已索引的视频。先点「索引」。</td></tr>`;
     $('checkAll').checked = false;
     $('enqueueSel').disabled = true;
     $('libUp').disabled = (lib.path === lib.root);

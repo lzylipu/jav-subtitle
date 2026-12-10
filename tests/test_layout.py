@@ -90,14 +90,18 @@ class ShellFillsWidthTest(unittest.TestCase):
         self.assertIn('<th class="act">操作</th>', page)
         self.assertIn('<td class="act">', page)
 
-    def test_stack_is_one_page_two_blocks(self):
-        """任务页只有一栏：媒体库在上（固定高度、自己滚），任务在下吃掉剩余高度"""
+    def test_stack_is_two_columns_on_desktop_one_column_on_mobile(self):
+        """桌面必须左右两栏（左媒体库 1fr / 右任务 2fr），只有窄屏才上下堆。
+        用户明确要求：桌面别改成上下，那个框会被压得看不见几行。"""
         page = html()
-        self.assertIn(".stack{flex:1 1 auto;min-height:0;display:flex;flex-direction:column", page)
+        self.assertIn(".stack{flex:1 1 auto;min-height:0;display:grid;", page)
+        self.assertIn("grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:12px}", page)
+        # 窄屏落到上下堆：媒体库固定高度自己滚，任务吃剩余高度
+        self.assertIn(".stack{flex:1 1 auto;display:flex;flex-direction:column}", page)
         self.assertIn("#libView{flex:0 0 auto;height:clamp(", page)
         self.assertIn("#jobsView{flex:1 1 auto;min-height:0}", page)
-        # 不许再退回左右分栏
-        self.assertNotIn("grid-template-columns:minmax(0,1fr) minmax(0,2fr)", page)
+        # 桌面不许有固定高度把媒体库压成一条
+        self.assertNotIn("#libView{flex:0 0 auto;height:clamp(240px,38vh", page)
 
     def test_default_password_banner_can_actually_hide(self):
         """横幅用了 display:flex，hidden 属性会被 CSS 盖住 —— 改完口令也消失不了。
