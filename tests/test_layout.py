@@ -106,6 +106,35 @@ class ShellFillsWidthTest(unittest.TestCase):
         # 桌面不许有固定高度把媒体库压成一条
         self.assertNotIn("#libView{flex:0 0 auto;height:clamp(240px,38vh", page)
 
+    def test_jobs_toolbar_is_three_buttons_and_two_filters(self):
+        """任务栏只留 启动 / 终止 / 重试失败 + 两个下拉。
+
+        去掉「停止」（语义和「终止」重叠）和「按路径搜索」（搜出来也只能点记录/删除，
+        下面没有批量操作，等于多一个没人用的框）。「删除已失效」挪去媒体库那边。
+        """
+        page = html()
+        start = page.index('<div id="jobsView"')
+        end = page.index('</div>', page.index('<div class="bar">', start))
+        bar = page[start:end]
+        self.assertIn('id="queueStart"', bar)
+        self.assertIn('id="queueTerminate"', bar)
+        self.assertIn('id="retryAll"', bar)
+        self.assertIn('id="statusFilter"', bar)
+        self.assertIn('id="stageFilter"', bar)
+        self.assertNotIn('queueStop', page, "「停止」已从界面去掉")
+        self.assertNotIn('id="search"', page, "搜索框已去掉")
+        self.assertNotIn('id="purgeRemoved"', bar, "删除已失效不该在任务栏")
+
+    def test_purge_button_lives_in_library_toolbar(self):
+        """失效记录是索引的事：按钮在媒体库里，跟「索引」同一栏，紧挨着汇总数字"""
+        page = html()
+        start = page.index('<div id="libView"')
+        end = page.index('<div class="crumb"', start)
+        block = page[start:end]
+        self.assertIn('id="purgeRemoved"', block)
+        self.assertIn('id="reindex"', block)
+        self.assertIn('<div class="infoLine">', block, "要和汇总数字同一行，不占按钮排")
+
     def test_default_password_banner_can_actually_hide(self):
         """横幅用了 display:flex，hidden 属性会被 CSS 盖住 —— 改完口令也消失不了。
         必须有一条 .banner[hidden]{display:none} 兜着。"""

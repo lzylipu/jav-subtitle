@@ -199,8 +199,10 @@ class FrontendWiringTests(unittest.TestCase):
         self.assertNotIn("(await api('/api/stats')).removed || 0", self.page)
 
     def test_purge_button_shows_count(self):
-        self.assertIn("$('purgeRemoved').textContent = s.missing_videos", self.page)
-        self.assertIn("删除已失效 (${s.missing_videos})", self.page)
+        self.assertIn("$('purgeRemoved').textContent = `删除已失效 ${miss}`", self.page)
+        self.assertIn("$('purgeRemoved').hidden = !miss", self.page)
+        # 和 .banner 一样的坑：写了 display 就要给 [hidden] 兜底
+        self.assertIn(".infoLine button[hidden]{display:none", self.page)
 
     def test_library_has_missing_column(self):
         self.assertIn("<th>失效</th>", self.page)

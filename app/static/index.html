@@ -70,7 +70,17 @@ main{padding:12px 16px 16px 12px;min-width:0;display:flex;flex-direction:column;
 .paneHead .hint{flex:1 1 auto;min-width:0}
 /* 媒体库这一块高度是固定的：标题/说明/工具栏/路径各占一行，剩下的才给表格。
    工具栏和路径的上下留白压到 8px，不然 900px 高的屏上表格只剩表头 */
-#libView .bar{margin:8px 0}
+#libView .bar{margin:6px 0}
+/* 汇总行：文字 + 「删除已失效 N」并排一行，不占按钮那一排的位置 */
+/* 左栏桌面只有 ~348px 宽（1440 屏）：按钮 padding 收紧一点，
+   四个按钮才排得下一行。排不下就换行，等于白占一行表格高度 */
+#libView .bar button{padding:8px 9px}
+#libView .bar{gap:6px}
+.infoLine{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 2px}
+.infoLine .hint{min-width:0}
+.infoLine button{flex:none}
+/* 和 .banner 同一个坑：一旦给按钮写了 display，UA 的 [hidden] 就失效了。留一条兜底 */
+.infoLine button[hidden]{display:none !important}
 #libView .crumb{margin-bottom:6px}
 #libView h2{margin-bottom:2px}
 #jobsView{min-height:0}
@@ -389,7 +399,11 @@ pre.help{background:var(--field);border:1px solid var(--line);border-radius:16px
       <button class="ghost" id="libUp">上一级</button>
       <button class="primary" id="enqueueSel">批量加入队列</button>
       <button class="ghost" id="cleanFromLib" title="清理当前目录的字幕和任务记录">清理</button>
-      <span class="hint" id="libInfo" style="flex-basis:100%"></span>
+    </div>
+    <div class="infoLine">
+      <span class="hint" id="libInfo"></span>
+      <button class="ghost mini" id="purgeRemoved" hidden
+        title="索引里还在、硬盘上已经没有的条目：连残留任务、音频、字幕一起清掉">删除已失效</button>
     </div>
     <div class="crumb" id="crumb"></div>
     <div class="tablewrap"><table>
@@ -404,10 +418,8 @@ pre.help{background:var(--field);border:1px solid var(--line);border-radius:16px
       <p class="hint">三阶段独立排队：抽音频 → 转写 → 翻译。单条片子内部严格顺序，不会出半截字幕。</p></div>
     <div class="bar">
       <button class="primary" id="queueStart">启动</button>
-      <button class="ghost" id="queueStop">停止</button>
       <button class="danger" id="queueTerminate">终止</button>
       <button class="ghost" id="retryAll">重试全部失败</button>
-      <button class="ghost" id="purgeRemoved" title="源文件已删除的任务：连记录、音频、字幕一起清掉">删除已失效</button>
       <select id="statusFilter">
         <option value="">全部状态</option>
         <option value="pending">待处理</option>
@@ -424,7 +436,6 @@ pre.help{background:var(--field);border:1px solid var(--line);border-radius:16px
         <option value="asr">转写</option>
         <option value="translate">翻译</option>
       </select>
-      <input id="search" placeholder="按路径搜索" style="flex:1;min-width:140px">
     </div>
     <div class="tablewrap"><table>
       <colgroup><col style="width:24%"><col style="width:8%"><col style="width:14%"><col><col style="width:120px"></colgroup>
@@ -765,15 +776,15 @@ async function refreshStats() {
     if (s.paused) stats.push(['队列状态', s.aborting ? '正在终止' : '已停止', 'warm']);
     $('tags').innerHTML = stats.map(([k, v, cls]) =>
       `<div class="stat ${cls}" title="${esc(k)}：${esc(v)}"><b>${k}</b><span>${esc(v)}</span></div>`).join('');
-    $('queueStart').disabled = !s.paused;
-    $('queueStop').disabled = s.paused;
+    // 终止之后 paused=True，这里不再是「灰掉的死按钮」：只有真在跑时才提示「本来就在运行」
     $('queueTerminate').disabled = !s.running || s.aborting;
     $('reindex').textContent = s.indexed_videos ? '重新索引' : '索引';
-    // 按钮上直接写数量，用户不用点进去猜有多少。
+    // 失效数直接写在按钮上，用户不用点进去猜有多少。
     // 正在跑清理时不要覆盖标题（withBusy 会写「清理中…」），否则字会闪回去。
     if (!$('purgeRemoved').dataset.busy) {
-      $('purgeRemoved').textContent = s.missing_videos ? `删除已失效 (${s.missing_videos})` : '删除已失效';
-      $('purgeRemoved').disabled = !s.missing_videos;
+      const miss = s.missing_videos || 0;
+      $('purgeRemoved').hidden = !miss;
+      $('purgeRemoved').textContent = `删除已失效 ${miss}`;
     }
     // 翻译接口刚报过错就在状态栏那条横框里挂一格，别让任务表停在 70% 让人干等
     if (lm.last_error && (lm.last_error_age < 0 || lm.last_error_age < 600)) {
@@ -786,10 +797,9 @@ async function refreshStats() {
 
 async function refreshJobs() {
   const params = new URLSearchParams({page: state.page, size: state.size});
-  const st = $('statusFilter').value, sg = $('stageFilter').value, q = $('search').value.trim();
+  const st = $('statusFilter').value, sg = $('stageFilter').value;
   if (st) params.set('status', st);
   if (sg) params.set('stage', sg);
-  if (q) params.set('q', q);
   try {
     const data = await api('/api/jobs?' + params);
     // 恢复的页码可能已经超出（任务变少了），自动退回第一页，别给人看空表
@@ -825,11 +835,12 @@ async function loadLibrary(path) {
     state.libPath = lib.path; state.libRoot = lib.root;
     $('crumb').innerHTML = crumbHtml(lib);
     // 口径统一：「视频」只数还在盘上的，「失效」单独一列。
-    // 以前失效数塞在「未处理」格里，用户看不出索引里有多少死记录，也找不到地方清。
-    $('libInfo').textContent = `本层直属视频 ${lib.self.direct} 部 · ` +
-      `含子目录共 ${lib.self.videos - lib.self.missing} 部 · 已完成 ${lib.self.done} · ` +
-      `未处理 ${lib.self.new}` +
-      (lib.self.missing ? ` · 失效记录 ${lib.self.missing}（点「删除已失效」清掉）` : '');
+    // 文案压短，好跟「删除已失效 N」挤在同一行（左栏桌面只有 348px）
+    $('libInfo').textContent =
+      `直属 ${lib.self.direct} · 含子目录 ${lib.self.videos - lib.self.missing} · ` +
+      `完成 ${lib.self.done} · 未处理 ${lib.self.new}`;
+    $('libInfo').title = `本层直属视频 ${lib.self.direct} 部，含子目录共 ` +
+      `${lib.self.videos - lib.self.missing} 部；已完成 ${lib.self.done}，未处理 ${lib.self.new}`;
     $('libRows').innerHTML = lib.children.map(c => `<tr class="dir">
         <td><input type="checkbox" class="pick" data-path="${esc(c.path)}"></td>
         <td class="path"><a href="#" onclick="enterDir('${esc(c.path)}');return false">${esc(c.name)}</a></td>
@@ -969,7 +980,6 @@ function saveUi() {
       libPath: state.libPath || '',
       status: $('statusFilter').value,
       stage: $('stageFilter').value,
-      q: $('search').value.trim(),
       page: state.page || 1,
     });
     if (snap === _uiSnap) return;   // 每 4 秒刷新也会走到这，值没变就不写盘
@@ -999,7 +1009,6 @@ $('tabSet').onclick = () => {
   loadAi().catch(e => toast('接入信息读取失败：' + e.message, 'err'));
 };
 for (const id of ['statusFilter', 'stageFilter']) $(id).onchange = () => { state.page = 1; refreshJobs(); };
-$('search').oninput = () => { state.page = 1; clearTimeout(window._t); window._t = setTimeout(refreshJobs, 300); };
 $('prev').onclick = () => { if (state.page > 1) { state.page--; refreshJobs(); } };
 $('next').onclick = () => { state.page++; refreshJobs(); };
 $('libUp').onclick = async () => {
@@ -1082,15 +1091,10 @@ $('purgeRemoved').onclick = async () => {
 };
 $('queueStart').onclick = async () => {
   try {
+    const before = await api('/api/queue');
     await withBusy($('queueStart'), '启动中…', () => api('/api/queue/start', 'POST'));
-    toast('队列已启动');
-    refresh();
-  } catch (e) { toast(e.message, 'err'); }
-};
-$('queueStop').onclick = async () => {
-  try {
-    await withBusy($('queueStop'), '停止中…', () => api('/api/queue/stop', 'POST', {reason: '手动停止'}));
-    toast('已停止领取新任务，正在跑的会跑完');
+    toast(before.paused ? '队列已启动，开始领任务' : '队列本来就在运行，没有再重复启动',
+          before.paused ? 'ok' : 'info');
     refresh();
   } catch (e) { toast(e.message, 'err'); }
 };
@@ -1521,7 +1525,6 @@ $('scrapeTest').onclick = async () => {
   if (saved) {
     if (saved.status) $('statusFilter').value = saved.status;
     if (saved.stage) $('stageFilter').value = saved.stage;
-    if (saved.q) $('search').value = saved.q;
     state.page = Math.max(1, parseInt(saved.page, 10) || 1);
   }
   const view = saved && VIEWS[saved.view] ? saved.view : 'stack';
