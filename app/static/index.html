@@ -393,8 +393,8 @@ pre.help{background:var(--field);border:1px solid var(--line);border-radius:16px
     </div>
     <div class="crumb" id="crumb"></div>
     <div class="tablewrap"><table>
-      <colgroup><col style="width:34px"><col style="width:42%"><col style="width:14%"><col style="width:14%"><col style="width:14%"><col style="width:14%"></colgroup>
-      <thead><tr><th><input type="checkbox" id="checkAll" title="全选"></th><th>目录</th><th>视频</th><th>已完成</th><th>未处理</th><th>队列中</th></tr></thead>
+      <colgroup><col style="width:34px"><col style="width:26%"><col style="width:14%"><col style="width:14%"><col style="width:18%"><col style="width:14%"><col style="width:14%"></colgroup>
+      <thead><tr><th><input type="checkbox" id="checkAll" title="全选"></th><th>目录</th><th>视频</th><th>完成</th><th>未处理</th><th>队列</th><th>失效</th></tr></thead>
       <tbody id="libRows"></tbody>
     </table></div>
   </div>
@@ -694,9 +694,12 @@ function toast(msg, kind = 'ok', ms) {
 // 按钮：执行期间禁用并改文案，结束后恢复，人能看到「点到了」
 async function withBusy(btn, label, fn) {
   const old = btn.textContent, was = btn.disabled;
-  btn.disabled = true; btn.textContent = label;
+  btn.disabled = true; btn.dataset.busy = '1'; btn.textContent = label;
   try { return await fn(); }
-  finally { btn.disabled = was; btn.textContent = old; }
+  finally {
+    delete btn.dataset.busy;
+    btn.disabled = was; btn.textContent = old;
+  }
 }
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
@@ -757,6 +760,8 @@ async function refreshStats() {
       ['近 1 分请求', lm.sent_last_minute ?? 0, '']
     ];
     if (lm.cooldown_remaining > 0) stats.push(['限流冷却', lm.cooldown_remaining + ' 秒', 'warm']);
+    // 失效记录常驻一格：源文件删了、索引还在，必须能一眼看到有多少，不然不知道该点「删除已失效」
+    if (s.missing_videos) stats.push(['失效记录', s.missing_videos, 'alert']);
     if (s.paused) stats.push(['队列状态', s.aborting ? '正在终止' : '已停止', 'warm']);
     $('tags').innerHTML = stats.map(([k, v, cls]) =>
       `<div class="stat ${cls}" title="${esc(k)}：${esc(v)}"><b>${k}</b><span>${esc(v)}</span></div>`).join('');
@@ -764,6 +769,12 @@ async function refreshStats() {
     $('queueStop').disabled = s.paused;
     $('queueTerminate').disabled = !s.running || s.aborting;
     $('reindex').textContent = s.indexed_videos ? '重新索引' : '索引';
+    // 按钮上直接写数量，用户不用点进去猜有多少。
+    // 正在跑清理时不要覆盖标题（withBusy 会写「清理中…」），否则字会闪回去。
+    if (!$('purgeRemoved').dataset.busy) {
+      $('purgeRemoved').textContent = s.missing_videos ? `删除已失效 (${s.missing_videos})` : '删除已失效';
+      $('purgeRemoved').disabled = !s.missing_videos;
+    }
     // 翻译接口刚报过错就在状态栏那条横框里挂一格，别让任务表停在 70% 让人干等
     if (lm.last_error && (lm.last_error_age < 0 || lm.last_error_age < 600)) {
       $('tags').insertAdjacentHTML('beforeend',
@@ -796,7 +807,7 @@ async function refreshJobs() {
         <td class="msg"><span class="ellip" title="${esc(msg)}">${esc(msg)}</span></td>
         <td class="act">
           <button class="ghost mini" onclick="showLog(${j.id})">记录</button>
-          ${j.status === 'failed' || j.status === 'removed' ? `<button class="mini" onclick="retry(${j.id})">重试</button>` : ''}
+          ${j.status === 'failed' ? `<button class="mini" onclick="retry(${j.id})">重试</button>` : ''}
           <button class="ghost mini" onclick="delJob(${j.id})" title="删任务，连带删掉它产出的音频和字幕">删除</button>
         </td></tr>`;
     }).join('') || '<tr><td class="empty" colspan="5">暂无任务，先到「媒体库」选目录加入队列</td></tr>';
@@ -813,16 +824,21 @@ async function loadLibrary(path) {
     const lib = await api('/api/library?path=' + encodeURIComponent(path || ''));
     state.libPath = lib.path; state.libRoot = lib.root;
     $('crumb').innerHTML = crumbHtml(lib);
-    $('libInfo').textContent = `本层直属视频 ${lib.self.direct} 部 · 含子目录共 ${lib.self.videos} 部 · 已完成 ${lib.self.done} · 未处理 ${lib.self.new}` +
-      (lib.self.missing ? ` · 已删除文件 ${lib.self.missing}` : '');
+    // 口径统一：「视频」只数还在盘上的，「失效」单独一列。
+    // 以前失效数塞在「未处理」格里，用户看不出索引里有多少死记录，也找不到地方清。
+    $('libInfo').textContent = `本层直属视频 ${lib.self.direct} 部 · ` +
+      `含子目录共 ${lib.self.videos - lib.self.missing} 部 · 已完成 ${lib.self.done} · ` +
+      `未处理 ${lib.self.new}` +
+      (lib.self.missing ? ` · 失效记录 ${lib.self.missing}（点「删除已失效」清掉）` : '');
     $('libRows').innerHTML = lib.children.map(c => `<tr class="dir">
         <td><input type="checkbox" class="pick" data-path="${esc(c.path)}"></td>
         <td class="path"><a href="#" onclick="enterDir('${esc(c.path)}');return false">${esc(c.name)}</a></td>
-        <td class="num">${c.videos}</td>
+        <td class="num">${c.videos - c.missing}</td>
         <td class="num">${c.done}</td>
-        <td class="num"><span class="badge b-new">${c.new}</span>${c.missing ? ` <span class="badge b-fail" title="源文件已删除，索引还在">${c.missing} 失效</span>` : ''}</td>
-        <td class="num">${c.pending + c.running}${c.removed ? ` <span class="badge b-fail" title="源文件已删除的任务">${c.removed}</span>` : ''}</td>
-      </tr>`).join('') || `<tr><td class="empty" colspan="6">这个目录下没有已索引的视频。先点「索引」。</td></tr>`;
+        <td class="num"><span class="badge b-new">${c.new}</span></td>
+        <td class="num">${c.pending + c.running}${c.removed ? ` <span class="badge b-fail" title="源文件已删除、还没清掉的任务">${c.removed}</span>` : ''}</td>
+        <td class="num">${c.missing ? `<span class="badge b-fail" title="索引里还在，但硬盘上已经没有这些文件">${c.missing}</span>` : '<span class="hint">—</span>'}</td>
+      </tr>`).join('') || `<tr><td class="empty" colspan="7">这个目录下没有已索引的视频。先点「索引」。</td></tr>`;
     $('checkAll').checked = false;
     $('enqueueSel').disabled = true;
     $('libUp').disabled = (lib.path === lib.root);
@@ -1002,7 +1018,7 @@ $('enqueueSel').onclick = async () => {
   const picks = [...document.querySelectorAll('.pick')].filter(el => el.checked).map(el => el.dataset.path);
   const targets = picks.length ? picks : [state.libPath];
   const limit = 0;
-  const sum = {queued: 0, already: 0, done: 0, no_file: 0, by_stage: {}};
+  const sum = {queued: 0, already: 0, done: 0, no_file: 0, missing: 0, by_stage: {}};
   const btn = $('enqueueSel');
   try {
     await withBusy(btn, '入队中…', async () => {
@@ -1012,6 +1028,7 @@ $('enqueueSel').onclick = async () => {
         sum.already += r.already || 0;
         sum.done += r.done || 0;
         sum.no_file += r.no_file || 0;
+        sum.missing += r.missing || 0;
         for (const [k, v] of Object.entries(r.by_stage || {})) sum.by_stage[k] = (sum.by_stage[k] || 0) + v;
       }
     });
@@ -1023,6 +1040,7 @@ $('enqueueSel').onclick = async () => {
     if (sum.already) parts.push(`已在队列 ${sum.already}`);
     if (sum.done) parts.push(`已有字幕跳过 ${sum.done}`);
     if (sum.no_file) parts.push(`文件不在 ${sum.no_file}`);
+    if (sum.missing) parts.push(`失效记录 ${sum.missing} 条已跳过`);
     toast(parts.length ? parts.join('，') : '这些目录里的视频都已在队列中，没有新增',
           sum.queued ? 'ok' : 'info');
     loadLibrary(state.libPath);
@@ -1033,21 +1051,33 @@ $('reindex').onclick = async () => {
   try {
     const r = await withBusy($('reindex'), '索引中…', () => api('/api/scan', 'POST', undefined, {timeout: 0}));
     toast(`索引完成：新发现 ${r.discovered} 部，更新 ${r.updated} 部` +
+          (r.restored ? `，回来 ${r.restored} 部` : '') +
+          (r.missing ? `，${r.missing} 部源文件已不在（失效记录，可在任务页点「删除已失效」清掉）` : '') +
           (r.auto_enqueue ? '' : '（只统计，不会自动排队）'));
     loadLibrary(state.libPath);
     refreshStats();
   } catch (e) { toast('索引失败：' + e.message, 'err'); }
 };
 $('purgeRemoved').onclick = async () => {
+  // 以前这里只数「任务状态=removed」，从来没入过队 / 任务早就完成的片子删了源文件后，
+  // 整个按钮会说「没有已失效的任务记录」，而索引里其实躺着几百条死记录。
+  // 现在统一以索引为准：media.status='missing' 就是「失效」，任务只是它的附属。
   let n = 0;
-  try { n = (await api('/api/stats')).removed || 0; } catch (e) {}
-  if (!n) { toast('没有已失效的任务记录', 'info'); return; }
-  if (!confirm(`清掉 ${n} 条已失效任务？\n会一起删掉它们的日志、抽出来的音频和 .srt 字幕。原视频不动。`)) return;
+  try { n = (await api('/api/stats')).missing_videos || 0; } catch (e) {}
+  if (!n) {
+    toast('没有失效记录。删掉源文件后点一次「索引」，这里就会列出数量', 'info');
+    return;
+  }
+  if (!confirm(`清掉 ${n} 条失效记录？\n\n会删掉：索引里这些已经不存在的条目、它们残留的任务记录、` +
+               `抽出来的音频和 .srt 字幕。\n原视频本来就不在盘上了，不会删掉任何现存文件。`)) return;
   try {
     const r = await withBusy($('purgeRemoved'), '清理中…',
-      () => api('/api/jobs/delete', 'POST', {status: 'removed', subtitles: true, audio: true}, {timeout: 120000}));
-    toast(`已清 ${r.count} 条任务，删掉 ${r.files} 个文件`);
-    refresh();
+      () => api('/api/clean/orphans', 'POST', undefined, {timeout: 300000}));
+    if (!r.index && !r.jobs) { toast('没有可清理的失效记录', 'info'); return; }
+    toast(`已清 ${r.index} 条失效记录、${r.jobs} 条任务、${r.files} 个文件`);
+    await refreshStats();          // 先把按钮上的数量刷掉，别让「删除已失效 (3)」留在原地
+    await loadLibrary(state.libPath);
+    refreshJobs();
   } catch (e) { toast('清理失败：' + e.message, 'err'); }
 };
 $('queueStart').onclick = async () => {

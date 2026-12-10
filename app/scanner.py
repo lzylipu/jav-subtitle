@@ -173,7 +173,8 @@ def library_tree(root: str, path: str = "", limit_children: int = 500) -> dict[s
         "path": str(current),
         "parent": str(current.parent) if current != root_path else "",
         "depth": len(current.relative_to(root_path).parts) if current != root_path else 0,
-        "self": {**self_stats, "direct": direct_stats["videos"]},
+        # direct = 本层直属、且文件还在盘上的数量（失效的单独由 self.missing 报）
+        "self": {**self_stats, "direct": direct_stats["videos"] - direct_stats["missing"]},
         "children": children,
         "children_total": len(children),
         "library_total": counts.get(str(root_path), _blank()),

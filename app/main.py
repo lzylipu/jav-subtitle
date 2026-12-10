@@ -720,11 +720,16 @@ def events(job_id: int):
 @app.post("/api/jobs/{job_id}/retry")
 def retry_one(job_id: int):
     with connect() as conn:
-        row = conn.execute("SELECT stage,status FROM jobs WHERE id=?", (job_id,)).fetchone()
+        row = conn.execute("SELECT stage,status,video_path FROM jobs WHERE id=?",
+                           (job_id,)).fetchone()
         if row is None:
             raise HTTPException(404, "任务不存在")
         if row["status"] == "running":
             raise HTTPException(409, "任务正在运行")
+        if not Path(row["video_path"]).is_file():
+            # 源文件都没了，重试只会再失败一次。要么等文件回来再索引，要么删掉这条。
+            raise HTTPException(409, "源文件已不存在，重试没有意义。文件回来重新索引即可，"
+                                     "否则用「删除已失效」清掉这条记录")
         conn.execute(
             "UPDATE jobs SET status='pending',attempts=0,next_attempt_at=0,error='',"
             "message='手动重试' WHERE id=?", (job_id,))
@@ -1178,4 +1183,4 @@ def health():
             conn.execute("SELECT 1").fetchone()
     except Exception as exc:  # noqa: BLE001
         raise HTTPException(503, f"数据库不可用: {exc}") from exc
-    return {"ok": True, "version": "3.13.3"}
+    return {"ok": True, "version": "3.13.4"}

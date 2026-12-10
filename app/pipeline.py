@@ -727,10 +727,21 @@ def enqueue_report(root: str | None = None, force: bool = False, limit: int = 0)
     if scope != media_root and not scope.is_relative_to(media_root):
         raise ValueError("目录不在媒体根目录内")
 
-    report = {"queued": 0, "already": 0, "done": 0, "no_file": 0, "by_stage": {}}
+    report = {"queued": 0, "already": 0, "done": 0, "no_file": 0, "missing": 0,
+              "by_stage": {}}
     with connect() as conn:
         rows = conn.execute(
             "SELECT * FROM media WHERE status!='missing' ORDER BY path").fetchall()
+        # 「源文件已经不在」的索引行不在入队范围里，但必须让 UI 报出来，
+        # 否则用户全选一坨目录点入队、结果只看到「没有新增」，会以为功能坏了。
+        if scope == media_root:
+            clause, params = "1=1", ()
+        else:
+            clause, params = ("(path=? OR path LIKE ?)",
+                              (str(scope), str(scope).rstrip(os.sep) + os.sep + "%"))
+        report["missing"] = conn.execute(
+            f"SELECT COUNT(*) c FROM media WHERE status='missing' AND {clause}",
+            params).fetchone()["c"]
         existing_jobs = {r["video_path"] for r in conn.execute(
             "SELECT video_path FROM jobs").fetchall()}
         queued = 0
@@ -792,7 +803,8 @@ def count_pending(scope: str | None = None) -> dict:
     with connect() as conn:
         rows = conn.execute(
             "SELECT m.path AS path, j.status AS status FROM media m "
-            "LEFT JOIN jobs j ON j.video_path=m.path").fetchall()
+            "LEFT JOIN jobs j ON j.video_path=m.path "
+            "WHERE m.status!='missing'").fetchall()
     for row in rows:
         video = Path(row["path"])
         try:

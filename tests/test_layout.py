@@ -58,11 +58,14 @@ class ShellFillsWidthTest(unittest.TestCase):
         self.assertIn(".chkRow{grid-column:1/-1;display:grid;"
                       "grid-template-columns:repeat(auto-fit,minmax(240px,1fr))", html())
 
-    def test_library_columns_are_three_to_one(self):
-        """媒体库：目录占 3 份，四个数字列各 1 份"""
+    def test_library_columns_fit_seven_cells(self):
+        """媒体库：勾选 / 目录 / 视频 / 已完成 / 未处理 / 队列中 / 失效 七格，
+        失效单独一列 —— 塞进「未处理」格里用户看不见，也就不知道点哪清。"""
         page = html()
-        self.assertIn('<col style="width:34px"><col style="width:42%"><col style="width:14%">'
-                      '<col style="width:14%"><col style="width:14%"><col style="width:14%">', page)
+        self.assertIn('<col style="width:34px"><col style="width:26%"><col style="width:14%">'
+                      '<col style="width:14%"><col style="width:18%"><col style="width:14%">'
+                      '<col style="width:14%">', page)
+        self.assertIn("<th>失效</th>", page)
         self.assertIn("#libView table{min-width:280px;table-layout:fixed}", page)
 
     def test_translation_channels_and_rhythm_share_one_card(self):
