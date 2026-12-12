@@ -18,3 +18,5 @@ TEST-REPORT.md
 *.srt
 *.mp4
 *.mkv
+
+docs/internal/
