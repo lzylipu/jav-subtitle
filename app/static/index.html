@@ -451,7 +451,7 @@ pre.help{background:var(--field);border:1px solid var(--line);border-radius:16px
       <div class="crumb" id="crumb"></div>
       <span class="hint" id="libInfo"></span>
       <button class="ghost mini" id="purgeRemoved" hidden
-        title="索引里还在、硬盘上已经没有的条目：连残留任务、音频、字幕一起清掉">删除已失效</button>
+        title="索引里还在、硬盘上已经没有的条目：只清索引与任务记录、缓存里的音频和工作字幕，媒体目录里的 .srt 不删">删除已失效</button>
     </div>
     <div class="tablewrap"><table>
       <colgroup><col style="width:34px"><col style="width:26%"><col style="width:14%"><col style="width:14%"><col style="width:18%"><col style="width:14%"><col style="width:14%"></colgroup>
@@ -715,7 +715,7 @@ pre.help{background:var(--field);border:1px solid var(--line);border-radius:16px
       </label>
       <div class="cleanGrid">
         <label class="check"><input type="checkbox" name="item" value="jobs" checked>任务记录<span class="cdesc">队列里的排队/完成/失败记录和它们的日志</span></label>
-        <label class="check"><input type="checkbox" name="item" value="orphans">已删除文件的记录<span class="cdesc">源文件已经不在的索引 + 任务 + 音频 + 字幕，一键清干净</span></label>
+        <label class="check"><input type="checkbox" name="item" value="orphans">已删除文件的记录<span class="cdesc">源文件已经不在的索引 + 任务记录 + 缓存音频，一键清干净（媒体目录里的 .srt 不碰）</span></label>
         <label class="check"><input type="checkbox" name="item" value="index">媒体索引<span class="cdesc">扫描出来的文件清单，删了重新扫描就回来</span></label>
         <label class="check"><input type="checkbox" name="item" value="subtitles">已生成的字幕<span class="cdesc">只删 <span class="mono">.ja.srt</span> 和 <span class="mono">.zh-CN.srt</span></span></label>
         <label class="check"><input type="checkbox" name="item" value="work">临时工作文件<span class="cdesc">半成品日文字幕</span></label>
@@ -1202,7 +1202,7 @@ $('purgeRemoved').onclick = async () => {
     return;
   }
   if (!confirm(`清掉 ${n} 条失效记录？\n\n会删掉：索引里这些已经不存在的条目、它们残留的任务记录、` +
-               `抽出来的音频和 .srt 字幕。\n原视频本来就不在盘上了，不会删掉任何现存文件。`)) return;
+               `缓存目录里抽出来的音频和工作字幕。\n媒体目录里的 .srt 字幕一个字都不会动。\n原视频本来就不在盘上了，不会删掉任何现存文件。`)) return;
   try {
     const r = await withBusy($('purgeRemoved'), '清理中…',
       () => api('/api/clean/orphans', 'POST', undefined, {timeout: 300000}));

@@ -151,6 +151,38 @@ class CleanOrphansTests(OrphanBase):
         self.assertTrue(keep.is_file(), "原视频永远不删")
         self.assertEqual(pipeline.stats()["missing_videos"], 0, "清完失效数归零")
 
+    def test_orphans_cleanup_never_touches_media_folder_subtitles(self):
+        """换文件名/换格式后旧索引行失效，但新旧片共用同名 .zh-CN.srt。
+
+        清失效只能动缓存（音频 / 工作字幕）和索引、任务记录；
+        媒体目录里的 .srt 一律不碰，否则新片的字幕会一起没。
+        """
+        gone = self._mk("A/X.mp4")
+        self._scan()
+        pipeline.enqueue_report(str(self.root), force=True)
+        zh = self.root / "A" / "X.zh-CN.srt"
+        ja = self.root / "A" / "X.ja.srt"
+        zh.write_text("1\n00:00:00,000 --> 00:00:01,000\n中\n", encoding="utf-8")
+        ja.write_text("1\n00:00:00,000 --> 00:00:01,000\n日\n", encoding="utf-8")
+        audio = pipeline.audio_path_for(gone)
+        audio.parent.mkdir(parents=True, exist_ok=True)
+        audio.write_bytes(b"w")
+        gone.unlink()
+        self._mk("A/X.mkv")          # 用户换成了同一部番号、另一种格式
+        self._scan()
+
+        preview = cleanup.preview(str(self.root), "", "zh-CN", ["orphans"])
+        self.assertEqual(preview["items"]["orphans"]["files"], 1,
+                         "预览也只把缓存里的音频算进去，媒体目录的 .srt 不算")
+
+        result = cleanup.delete_orphans(self.root, self.root, "zh-CN")
+        self.assertEqual(result["index"], 1, "只有旧扩展名那条索引失效")
+        self.assertFalse(audio.exists(), "缓存音频该清")
+        self.assertTrue(zh.is_file(), "媒体目录里的中文字幕绝不能删")
+        self.assertTrue(ja.is_file(), "媒体目录里的日文字幕也绝不能删")
+        self.assertTrue((self.root / "A" / "X.mkv").is_file(), "换成的新片不能被碰")
+        self.assertEqual(result["errors"], [])
+
 
 class RetryMissingTests(OrphanBase):
     def test_retry_on_deleted_file_is_refused(self):

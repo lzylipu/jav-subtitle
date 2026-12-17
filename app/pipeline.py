@@ -211,6 +211,25 @@ def check_abort() -> None:
         raise JobCancelled("用户终止")
 
 
+def audio_backlog() -> int:
+    """转写阶段已经抽好音频、等着转写（排队 + 正在跑）的任务数。"""
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) c FROM jobs WHERE stage='asr' AND status IN ('pending','running')"
+        ).fetchone()
+    return int(row["c"] if row else 0)
+
+
+def extract_audio_buffer(settings: Settings) -> int:
+    """允许排队等着转写的音频上限：正在转的 asr_workers 个 + 1 个备用。
+
+    以前抽音频阶段不看转写队列：刮削没刮到的片子全都会先抽好 wav 排队，
+    一台机器 40 条 wav 就压了 12GB（单条 300MB）。现在转写队列堆满就暂停抽，
+    等转写把前面消化掉再抽下一部，盘上同时只有 1~2 个音频。
+    """
+    return max(1, int(settings.asr_workers)) + 1
+
+
 def blocked(stage: str | None = None) -> str:
     """哪一阶段被挡住。stage=None 表示「问有没有任何阻塞」。
 
@@ -224,6 +243,15 @@ def blocked(stage: str | None = None) -> str:
             return "翻译预算暂停中，等待跨日"
         if time.time() < config_wait_until["ts"]:
             return config_wait_reason["text"] or "翻译接口未配置，等待设置"
+    if stage == "extract":
+        # 抽音频不抢跑：转写队列里音频已经堆满就先别抽，等转写消化掉再抽下一部
+        settings = current_settings()
+        try:
+            backlog = audio_backlog()
+        except Exception:                          # noqa: BLE001 - 查询失败别把阶段卡死
+            backlog = 0
+        if backlog >= extract_audio_buffer(settings):
+            return f"转写队列已堆了 {backlog} 个音频，先不抽新音频"
     return ""
 
 
@@ -401,6 +429,12 @@ def handle_extract(job: dict, settings: Settings) -> None:
 
     audio = existing_audio(job, video)
     if not _usable(audio):
+        # 转写队列里音频已经堆满就先不抽，放回抽音频队列等转写消化掉（避免整库 wav 铺满盘）
+        if audio_backlog() >= extract_audio_buffer(settings):
+            update_job(job["id"], stage="extract", status="pending",
+                       message="转写队列已满，稍后再抽音频",
+                       next_attempt_at=time.time() + 60)
+            return
         audio = audio_path_for(video)
         asr.extract_audio(video, audio)
         add_event(job["id"], "抽音频完成", "info")
@@ -410,6 +444,23 @@ def handle_extract(job: dict, settings: Settings) -> None:
     check_abort()
     media_set(str(video), audio=str(audio))
     advance(job["id"], "asr", 10, "音频已提取", audio_path=str(audio))
+
+
+def _drop_audio_cache(job: dict) -> None:
+    """永久失败的任务把缓存里的音频删掉，别让没用的 wav 一直占盘（只动 DATA_DIR 内）。"""
+    candidates = [audio_path_for(Path(job["video_path"]))]
+    if job.get("audio_path"):
+        candidates.append(Path(job["audio_path"]))
+    data_root = DATA_DIR.expanduser().resolve()
+    for path in candidates:
+        try:
+            if path.suffix.lower() != ".wav":
+                continue
+            if not path.resolve().is_relative_to(data_root):
+                continue
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def handle_asr(job: dict, settings: Settings) -> None:
@@ -675,8 +726,10 @@ def _loop(stage: str, index: int) -> None:
                     last_translate_error["text"] = f"{type(exc).__name__}: {exc}"[:200]
                     last_translate_error["ts"] = time.time()
                 log.exception("job %s stage %s failed", job["id"], stage)
-                fail(job["id"], f"{type(exc).__name__}: {exc}", stage,
-                     job["attempts"], settings.max_attempts)
+                final = fail(job["id"], f"{type(exc).__name__}: {exc}", stage,
+                             job["attempts"], settings.max_attempts)
+                if final == "failed" and stage in ("asr", "extract") and not settings.keep_audio:
+                    _drop_audio_cache(job)
         except Exception:  # noqa: BLE001  队列本身出错也要活下去
             log.exception("worker %s/%s crashed", stage, index)
             stop_event.wait(5)

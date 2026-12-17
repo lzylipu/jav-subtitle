@@ -180,13 +180,49 @@ def delete_jobs(job_ids: list[int], target_language: str = "zh-CN",
     return {"jobs": deleted, "files": removed, "errors": errors}
 
 
+def _cache_only(paths: list[Path], media_root: Path) -> list[Path]:
+    """只保留缓存目录（DATA_DIR 内）里的文件，媒体目录里的一律丢掉。
+
+    换文件名/换扩展名（例如 `X.mp4` 换成 `X.mkv`）时，旧索引行被判成失效，
+    但新旧片子共用同一个 `X.zh-CN.srt`——清失效时要是顺手把这个 .srt 删了，
+    还在盘上的新片字幕就没了。缓存里的音频/工作字幕才是真属于这条失效记录的。
+    """
+    data_root = DATA_DIR.expanduser().resolve()
+    out: list[Path] = []
+    for path in paths:
+        try:
+            resolved = path.resolve()
+        except OSError:
+            continue
+        if not resolved.is_relative_to(data_root):
+            continue
+        if resolved.is_relative_to(media_root):
+            continue
+        out.append(path)
+    return out
+
+
+def orphans_cache_artifacts(paths: list[str], target_language: str,
+                            rows: list[dict] | None = None,
+                            media_root: Path | None = None) -> list[Path]:
+    """失效记录能清的产物：只限缓存（音频 / 工作字幕），媒体目录的 .srt 不碰。"""
+    candidates = artifacts_for(paths, target_language, rows)
+    root = (media_root or Path("/media")).expanduser().resolve()
+    return _cache_only(candidates, root)
+
+
 def delete_orphans(scope_path: Path, root: Path, target_language: str = "zh-CN") -> dict[str, Any]:
-    """删掉「源文件已不存在」的那批索引、任务、产物。"""
+    """删掉「源文件已不存在」的那批索引、任务记录与缓存产物。
+
+    只动数据库记录和缓存目录（音频 / 工作字幕）；媒体目录里的 .srt 字幕
+    一个都不碰——换文件名 / 换扩展名时新旧片子共用同名的 .zh-CN.srt，
+    这里删了会把还在盘上的新片字幕一起删掉。
+    """
     paths = _orphan_media(scope_path, root)
     if not paths:
         return {"index": 0, "jobs": 0, "files": 0, "errors": []}
     rows = _jobs_for(paths)
-    victims = artifacts_for(paths, target_language, rows)
+    victims = orphans_cache_artifacts(paths, target_language, rows, root)
     removed = 0
     errors: list[str] = []
     for path in victims:
@@ -207,8 +243,8 @@ def delete_orphans(scope_path: Path, root: Path, target_language: str = "zh-CN")
             conn.execute(f"DELETE FROM jobs WHERE id IN ({marks})", ids)
         marks = ",".join("?" * len(paths))
         conn.execute(f"DELETE FROM media WHERE path IN ({marks})", paths)
-    add_event(0, f"清理已删除文件的记录：{len(paths)} 部影片、{len(ids)} 条任务、{removed} 个文件",
-              "warn")
+    add_event(0, f"清理已删除文件的记录：{len(paths)} 部影片、{len(ids)} 条任务、"
+              f"{removed} 个缓存文件（媒体目录字幕不删）", "warn")
     return {"index": len(paths), "jobs": len(ids), "files": removed, "errors": errors}
 
 
@@ -245,7 +281,7 @@ def preview(media_root: str, scope: str = "", target_language: str = "zh-CN",
     if "orphans" in wanted:
         paths = _orphan_media(scope_path, root)
         rows = _jobs_for(paths)
-        victims = artifacts_for(paths, target_language, rows)
+        victims = orphans_cache_artifacts(paths, target_language, rows, root)
         out["items"]["orphans"] = {
             "count": len(paths),
             "videos": len(paths),
