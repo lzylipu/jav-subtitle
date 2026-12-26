@@ -143,6 +143,99 @@ def target_paths(video: Path, target_language: str) -> tuple[Path, Path]:
     return video.with_suffix(f".{lang}.srt"), video.with_suffix(".ja.srt")
 
 
+SUBTITLE_SIDECAR_EXTENSIONS = (".srt", ".ass", ".ssa", ".vtt", ".sub")
+_JAPANESE_SUBTITLE_TAGS = {"ja", "jp", "jpn", "japanese", "日本", "日语", "日文", "日本語"}
+_CHINESE_SUBTITLE_TAGS = {
+    "zh", "cn", "chs", "cht", "sc", "tc", "chi", "zho", "chinese",
+    "hans", "hant", "zh-cn", "zh-tw", "zh-hk", "zh-hans", "zh-hant",
+    "中文", "中文字幕", "简体", "繁体", "简中", "繁中", "双语",
+}
+_OTHER_SUBTITLE_TAGS = {
+    "en", "eng", "english", "fr", "fra", "fre", "french", "de", "ger",
+    "deu", "german", "es", "spa", "spanish", "ko", "kor", "korean",
+    "ru", "rus", "russian", "pt", "por", "portuguese", "it", "ita",
+    "italian", "th", "tha", "vi", "vie", "ar", "ara", "id", "ind",
+    "ms", "may", "nl", "nld", "pl", "pol", "tr", "tur", "uk", "ukr",
+    "sv", "swe", "da", "dan", "fi", "fin", "no", "nor", "el", "gre",
+    "he", "heb", "cs", "cze", "hu", "hun", "ro", "rum", "bg", "bul",
+    "hr", "hrv", "sr", "srp", "sk", "slk", "sl", "slv", "lt", "lit",
+    "lv", "lav", "et", "est", "fa", "per", "hi", "hin", "bn", "ben",
+    "ta", "tam", "te", "tel", "ml", "mal", "fil", "tl",
+}
+_SUBTITLE_MODIFIER_TAGS = {
+    "forced", "default", "sd", "hd", "fhd", "uhd", "bilingual", "dual",
+    "full", "complete", "sub", "subs", "srt", "ass", "ssa", "vtt",
+}
+
+
+def _sidecar_tokens(middle: str) -> list[str]:
+    return [token for token in re.split(r"[._\-\s&+]+", middle.lower()) if token]
+
+
+def _sidecar_kind(middle: str) -> str | None:
+    """同名字幕后缀的分类：done=已有成品，ja=日文素材不跳过，None=不像语言标签。"""
+    if not middle:
+        return "done"
+    tokens = _sidecar_tokens(middle)
+    if not tokens:
+        return None
+    has_cjk = any("\u3400" <= ch <= "\u9fff" for ch in middle)
+    has_ja = any(token in _JAPANESE_SUBTITLE_TAGS for token in tokens)
+    has_zh = any(token in _CHINESE_SUBTITLE_TAGS for token in tokens)
+    if has_ja:
+        return "done" if (has_zh or has_cjk) else "ja"
+    if has_zh or has_cjk:
+        return "done"
+    if all(token in _OTHER_SUBTITLE_TAGS or token in _SUBTITLE_MODIFIER_TAGS
+           for token in tokens):
+        return "done"
+    return None
+
+
+def find_local_subtitle(video: Path, directory_names: list[str] | None = None) -> Path | None:
+    """找同目录下可视为「已有成品字幕」的本地字幕文件。
+
+    支持同名的 `片名.srt` / `片名.zh.srt` / `片名.chs.ass` / `片名.中文.srt` 等；
+    `.ja/.jp/.jpn` 日文字幕是待翻译素材，不在这里当成成品跳过。
+    传入 directory_names 可复用目录列表，避免每部片重复扫描目录。
+    """
+    prefix = video.stem + "."
+    if directory_names is None:
+        try:
+            directory_names = [
+                entry.name for entry in os.scandir(video.parent)
+                if entry.is_file(follow_symlinks=False)
+            ]
+        except OSError:
+            return None
+    ranked: list[tuple[int, int, str, Path]] = []
+    lower_prefix = prefix.lower()
+    for name in directory_names:
+        lower_name = name.lower()
+        ext = next((item for item in SUBTITLE_SIDECAR_EXTENSIONS
+                    if lower_name.endswith(item)), None)
+        if ext is None or not lower_name.startswith(lower_prefix):
+            continue
+        middle = name[len(video.stem) + 1: len(name) - len(ext)]
+        if _sidecar_kind(middle) != "done":
+            continue
+        candidate = video.parent / name
+        try:
+            if not candidate.is_file() or candidate.stat().st_size <= 0:
+                continue
+        except OSError:
+            continue
+        tokens = _sidecar_tokens(middle)
+        priority = 0 if not middle else (
+            1 if any(token in _CHINESE_SUBTITLE_TAGS for token in tokens) else 2)
+        ranked.append((priority, SUBTITLE_SIDECAR_EXTENSIONS.index(ext),
+                       lower_name, candidate))
+    if not ranked:
+        return None
+    ranked.sort()
+    return ranked[0][3]
+
+
 def assert_subtitle_path(path: Path) -> None:
     """只允许写 .srt。原视频永远不该被这个函数碰到。"""
     if path.suffix.lower() != ".srt":

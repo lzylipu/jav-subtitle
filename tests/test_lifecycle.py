@@ -131,6 +131,48 @@ class ResumeStageTests(LifecycleBase):
         stage, _ = pipeline.resume_stage(a, load_settings())
         self.assertEqual(stage, "done")
 
+    def test_local_sidecar_subtitles_are_done(self):
+        cases = {
+            "plain.mp4": "plain.srt",
+            "zh.mp4": "zh.zh.srt",
+            "chs.mp4": "chs.chs.ass",
+            "cjk.mp4": "cjk.中文字幕.srt",
+            "upper.mp4": "UPPER.ZH-CN.SRT",
+        }
+        videos = []
+        for video_name, subtitle_name in cases.items():
+            video = self.video(video_name)
+            (self.tmp / subtitle_name).write_text(
+                "1\n00:00:00,000 --> 00:00:01,000\n好了\n", encoding="utf-8")
+            videos.append(video)
+        self.scan()
+        for video in videos:
+            stage, _ = pipeline.resume_stage(video, load_settings())
+            self.assertEqual(stage, "done", video.name)
+            self.assertEqual(media_get(str(video))["translate_done"], 1, video.name)
+
+    def test_local_japanese_sidecar_still_goes_to_translate(self):
+        a = self.video("jp.mp4")
+        (self.tmp / "jp.ja.srt").write_text(
+            "1\n00:00:00,000 --> 00:00:01,000\nテスト\n", encoding="utf-8")
+        self.scan()
+        stage, extra = pipeline.resume_stage(a, load_settings())
+        self.assertEqual(stage, "translate")
+        self.assertEqual(extra["ja_srt"], str(self.tmp / "jp.ja.srt"))
+
+    def test_enqueue_ignores_local_subtitles_and_marks_done(self):
+        a = self.video("a.mp4")
+        (self.tmp / "a.zh.srt").write_text(
+            "1\n00:00:00,000 --> 00:00:01,000\n好了\n", encoding="utf-8")
+        self.scan()
+        report = pipeline.enqueue_report(force=True)
+        self.assertEqual(report["queued"], 0)
+        self.assertEqual(report["done"], 1)
+        self.assertEqual(media_get(str(a))["translate_done"], 1)
+        self.assertEqual(library_tree(str(self.tmp))["self"]["done"], 1)
+        with connect() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) c FROM jobs").fetchone()["c"], 0)
+
     def test_enqueue_reports_why_it_skipped(self):
         a = self.video("a.mp4")
         b = self.video("b/b.mp4")

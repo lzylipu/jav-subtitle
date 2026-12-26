@@ -233,6 +233,19 @@ class ScrapeFirstTests(unittest.TestCase):
         self.assertEqual(job["stage"], "translate")
         self.assertEqual(job["status"], "pending")
 
+    def test_existing_local_subtitle_skips_scrape_without_request(self):
+        local = self.tmp / "ep1.zh.srt"
+        local.write_text("1\n00:00:00,000 --> 00:00:01,000\n好了\n", encoding="utf-8")
+        called = []
+        scraping.scrape = lambda *a, **k: called.append(1)
+        pipeline.handle_scrape(self._job(), load_settings())
+        job = self._job()
+        self.assertEqual(job["stage"], "done")
+        self.assertEqual(job["status"], "skipped")
+        self.assertEqual(job["zh_srt"], "", "本地原创字幕不写进任务产物路径，避免清理任务时误删")
+        self.assertEqual(called, [], "有本地字幕时一次刮削请求都不发")
+        self.assertTrue(local.is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

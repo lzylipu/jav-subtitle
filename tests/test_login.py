@@ -73,6 +73,11 @@ class LoginTests(unittest.TestCase):
         for path in ("/login",):
             self.assertNotEqual(self.client.get(path).status_code, 401)
 
+    def test_healthcheck_is_anonymous_for_container_probe(self):
+        r = self.client.get("/api/health")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["ok"], True)
+
     def test_login_page_assets_are_anonymous(self):
         """登录页只匿名开放唯一壁纸和玻璃库，其余静态资源仍要求登录。"""
         for name in ("wallpapers/tahoe-beach-dawn.jpg", "liquidglass.js", "glass-init.js"):

@@ -13,6 +13,7 @@ from typing import Any, Iterable
 
 from .config import VIDEO_EXTENSIONS
 from .db import connect, media_missing, media_restore, now, source_fingerprint
+from .subtitles import find_local_subtitle
 
 SKIP_DIRS = {".git", "@eaDir", "#recycle", ".Trash", "$RECYCLE.BIN", ".stfolder",
              "__pycache__", "node_modules", ".DS_Store"}
@@ -34,6 +35,19 @@ def scan_media(root: str) -> dict[str, int]:
     discovered = updated = 0
     seen: set[str] = set()
     revived: set[str] = set()
+    subtitle_dirs: dict[Path, list[str]] = {}
+
+    def _dir_names(folder: Path) -> list[str]:
+        if folder not in subtitle_dirs:
+            try:
+                subtitle_dirs[folder] = [
+                    entry.name for entry in os.scandir(folder)
+                    if entry.is_file(follow_symlinks=False)
+                ]
+            except OSError:
+                subtitle_dirs[folder] = []
+        return subtitle_dirs[folder]
+
     with connect() as conn:
         prefix = str(root_path).rstrip(os.sep) + os.sep
         for row in conn.execute(
@@ -47,6 +61,7 @@ def scan_media(root: str) -> dict[str, int]:
                 continue
             path = str(video)
             seen.add(path)
+            local_subtitle = find_local_subtitle(video, _dir_names(video.parent))
             row = conn.execute("SELECT size,mtime,fingerprint FROM media WHERE path=?", (path,)).fetchone()
             stamp = now()
             if row:
@@ -58,24 +73,27 @@ def scan_media(root: str) -> dict[str, int]:
                         continue
                     conn.execute(
                         "UPDATE media SET size=?,mtime=?,fingerprint=?,updated_at=?,stable_scans=0,"
-                        "status='present',ja_srt='',zh_srt='',audio='',asr_done=0,translate_done=0,"
-                        "scrape_state='',cache_fingerprint='invalid' WHERE path=?",
-                        (stat.st_size, stat.st_mtime, fingerprint, stamp, path),
+                        "status='present',ja_srt='',zh_srt='',audio='',asr_done=0,"
+                        "translate_done=?,scrape_state='',cache_fingerprint='invalid' WHERE path=?",
+                        (stat.st_size, stat.st_mtime, fingerprint, stamp,
+                         1 if local_subtitle else 0, path),
                     )
                 else:
                     # 只累加稳定次数，不动 updated_at：updated_at 语义是「上次内容变化时间」，
                     # 每次扫描都刷新会让 120 秒稳定闸门永远不通过。指纹在实际生成产物时计算，
                     # 不为全库巡检额外读取每部影片的首尾数据。
                     conn.execute(
-                        "UPDATE media SET stable_scans=stable_scans+1,status='present' "
-                        "WHERE path=?", (path,)
+                        "UPDATE media SET stable_scans=stable_scans+1,status='present'"
+                        + (",translate_done=1" if local_subtitle else "")
+                        + " WHERE path=?", (path,)
                     )
                 updated += 1
             else:
                 conn.execute(
-                    "INSERT INTO media(path,size,mtime,fingerprint,discovered_at,updated_at) "
-                    "VALUES(?,?,?,?,?,?)",
-                    (path, stat.st_size, stat.st_mtime, "", stamp, stamp),
+                    "INSERT INTO media(path,size,mtime,fingerprint,discovered_at,updated_at,"
+                    "translate_done) VALUES(?,?,?,?,?,?,?)",
+                    (path, stat.st_size, stat.st_mtime, "", stamp, stamp,
+                     1 if local_subtitle else 0),
                 )
                 discovered += 1
             if (discovered + updated) % 200 == 0:

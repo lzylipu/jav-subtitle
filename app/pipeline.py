@@ -22,7 +22,7 @@ from .db import (
     tm_store, update_job,
 )
 from .ratelimit import limiter
-from .subtitles import Cue, atomic_write, format_cues, parse_srt, render_srt, target_paths
+from .subtitles import Cue, atomic_write, find_local_subtitle, format_cues, parse_srt, render_srt, target_paths
 from .translation import (FatalTranslationError, MissingConfigError, build_translator,
                           cache_namespace, normalize_provider, parse_fallback,
                           translator_cache_key)
@@ -126,8 +126,11 @@ def resume_stage(video: Path, settings: Settings) -> tuple[str, dict]:
     """
     target, sidecar_ja = target_paths(video, settings.target_language)
     media = media_get(str(video)) or {}
-    if _usable(target) and not settings.overwrite_existing:
-        return "done", {"zh_srt": str(target)}
+    if not settings.overwrite_existing:
+        if _usable(target):
+            return "done", {"zh_srt": str(target)}
+        if find_local_subtitle(video) is not None:
+            return "done", {}
     if not media_cache_matches(media, video):
         # 同路径换片后，路径哈希不变的旧音频/日文字幕一律不得续用。
         return "scrape", {}
@@ -289,6 +292,13 @@ def handle_scrape(job: dict, settings: Settings) -> None:
     if target.exists() and not settings.overwrite_existing:
         finish(job["id"], "done", "skipped", "已存在中文字幕", zh_srt=str(target))
         return
+    if not settings.overwrite_existing:
+        local_subtitle = find_local_subtitle(video)
+        if local_subtitle is not None:
+            finish(job["id"], "done", "skipped", f"已存在本地字幕：{local_subtitle.name}")
+            media_set(str(video), translate_done=1)
+            add_event(job["id"], f"同目录已有字幕 {local_subtitle.name}，跳过刮削和转写", "info")
+            return
 
     duration = float(job.get("duration") or 0.0) or asr.probe_duration(video)
     if duration:
@@ -420,6 +430,13 @@ def handle_extract(job: dict, settings: Settings) -> None:
         finish(job["id"], "done", "skipped", "已存在中文字幕", zh_srt=str(target))
         media_set(str(video), zh_srt=str(target), translate_done=1)
         return
+    if not settings.overwrite_existing:
+        local_subtitle = find_local_subtitle(video)
+        if local_subtitle is not None:
+            finish(job["id"], "done", "skipped", f"已存在本地字幕：{local_subtitle.name}")
+            media_set(str(video), translate_done=1)
+            add_event(job["id"], f"同目录已有字幕 {local_subtitle.name}，跳过后续处理", "info")
+            return
 
     duration = asr.probe_duration(video)
     update_job(job["id"], duration=duration, progress=5,
@@ -475,6 +492,19 @@ def handle_asr(job: dict, settings: Settings) -> None:
     if not _inside(video, root):
         finish(job["id"], "asr", "skipped", "视频不在当前媒体目录内")
         return
+    target, _ = target_paths(video, settings.target_language)
+    if target.exists() and not settings.overwrite_existing:
+        finish(job["id"], "done", "skipped", "已存在中文字幕", zh_srt=str(target))
+        media_set(str(video), zh_srt=str(target), translate_done=1)
+        return
+    if not settings.overwrite_existing:
+        local_subtitle = find_local_subtitle(video)
+        if local_subtitle is not None:
+            finish(job["id"], "done", "skipped", f"已存在本地字幕：{local_subtitle.name}")
+            media_set(str(video), translate_done=1)
+            add_event(job["id"], f"同目录已有字幕 {local_subtitle.name}，跳过转写", "info")
+            return
+
     audio = Path(job["audio_path"] or "") if job["audio_path"] else existing_audio(job, video)
     if not _usable(audio):
         audio = existing_audio(job, video)
@@ -559,6 +589,13 @@ def handle_translate(job: dict, settings: Settings) -> None:
         finish(job["id"], "done", "skipped", "已存在中文字幕", zh_srt=str(target))
         media_set(str(video), zh_srt=str(target), translate_done=1)
         return
+    if not settings.overwrite_existing:
+        local_subtitle = find_local_subtitle(video)
+        if local_subtitle is not None:
+            finish(job["id"], "done", "skipped", f"已存在本地字幕：{local_subtitle.name}")
+            media_set(str(video), translate_done=1)
+            add_event(job["id"], f"同目录已有字幕 {local_subtitle.name}，跳过翻译", "info")
+            return
 
     source = existing_ja_work(job, video)
     if not source.is_file():
@@ -846,6 +883,7 @@ def enqueue_report(root: str | None = None, force: bool = False, limit: int = 0)
             stage, extra = resume_stage(video, settings)
             if stage == "done":
                 # 已经有中文字幕：不建任务，也不留记录。删了字幕再扫还能重新排队。
+                conn.execute("UPDATE media SET translate_done=1 WHERE path=?", (str(video),))
                 report["done"] += 1
                 continue
             columns = {"video_path": str(video), "stage": stage, "status": "pending",

@@ -41,7 +41,7 @@ SESSION_COOKIE = "ns_session"
 SESSION_TTL = 30 * 86400          # 登录一次管一个月，家用 NAS 没人想天天登
 STATIC_DIR = Path(__file__).parent / "static"
 # 不需要登录就能访问的路径：登录页本身、登录/退出接口、图标（登录页也要显示 logo）
-ANON_PATHS = ("/login", "/api/login", "/api/logout",
+ANON_PATHS = ("/login", "/api/login", "/api/logout", "/api/health",
               "/static/logo.png", "/static/favicon.png", "/static/apple-touch-icon.png")
 # 壁纸和玻璃库也必须在登录页取到：登录页本身就是它们的第一屏，
 # 漏进白名单的话 303 跳登录 → 背景图裂图，只剩一块灰底（v3.12 就是这样）
