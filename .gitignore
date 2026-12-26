@@ -1,4 +1,5 @@
 # 依赖与构建产物
+artifacts/
 __pycache__/
 *.py[cod]
 .venv/
