@@ -591,6 +591,9 @@ def set_settings(patch: SettingsPatch):
     secret_fields = ("openai_api_key", "google_api_key", "deepl_api_key",
                      "subdl_api_key", "opensubtitles_api_key")
     for key, value in changes.items():
+        # AI 读取设置时 api_token 也会打码；整页回传不能把掩码当成真 token 落库。
+        if key == "api_token" and isinstance(value, str) and value and set(value) == {"*"}:
+            continue
         if key in secret_fields:
             # 页面回传的掩码（全是星号）不能落库，否则之后真请求就是 403
             if isinstance(value, str) and value and set(value) == {"*"}:

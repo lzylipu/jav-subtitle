@@ -214,3 +214,17 @@ class MaskWriteBackTest(unittest.TestCase):
         d = Settings(deepl_api_key="abc:fx", openai_api_key="sk-1").safe_dict()
         self.assertEqual(d["deepl_api_key"], "abc:fx")
         self.assertEqual(d["openai_api_key"], "********")
+
+    def test_masked_api_token_does_not_replace_real_token(self):
+        init_db()
+        save_settings(Settings(api_token="hs_keep_me"))
+        app_main.set_settings(app_main.SettingsPatch(api_token="********"))
+        self.assertEqual(load_settings().api_token, "hs_keep_me")
+
+
+class DirectoryNavigationSafetyTest(unittest.TestCase):
+    def test_paths_are_data_attributes_not_inline_javascript(self):
+        html = HTML.read_text(encoding="utf-8")
+        self.assertNotIn("onclick=\"enterDir('${", html)
+        self.assertIn('data-lib-path="${esc(c.path)}"', html)
+        self.assertIn("e.target.closest('[data-lib-path]')", html)

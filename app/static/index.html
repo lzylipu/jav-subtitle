@@ -963,7 +963,7 @@ async function loadLibrary(path) {
       `${lib.self.videos - lib.self.missing} 部；已完成 ${lib.self.done}，未处理 ${lib.self.new}`;
     $('libRows').innerHTML = lib.children.map(c => `<tr class="dir">
         <td><input type="checkbox" class="pick" data-path="${esc(c.path)}"></td>
-        <td class="path"><a href="#" onclick="enterDir('${esc(c.path)}');return false">${esc(c.name)}</a></td>
+        <td class="path"><a href="#" data-lib-path="${esc(c.path)}">${esc(c.name)}</a></td>
         <td class="num">${c.videos - c.missing}</td>
         <td class="num">${c.done}</td>
         <td class="num"><span class="badge b-new">${c.new}</span></td>
@@ -987,15 +987,22 @@ function crumbHtml(lib) {
   const rel = lib.path.startsWith(root) ? lib.path.slice(root.length) : '';
   const parts = rel.split('/').filter(Boolean);
   let acc = root;
-  let html = `<a href="#" onclick="enterDir('');return false">${esc(root)}</a>`;
+  let html = `<a href="#" data-lib-path="">${esc(root)}</a>`;
   for (const p of parts) {
     acc += '/' + p;
-    html += ` / <a href="#" onclick="enterDir('${esc(acc)}');return false">${esc(p)}</a>`;
+    html += ` / <a href="#" data-lib-path="${esc(acc)}">${esc(p)}</a>`;
   }
   return html;
 }
 
 function enterDir(path) { loadLibrary(path); }
+// 路径只放 data 属性，不拼进内联 JS；带引号的目录名也不会变成脚本。
+document.addEventListener('click', e => {
+  const link = e.target.closest('[data-lib-path]');
+  if (!link) return;
+  e.preventDefault();
+  enterDir(link.dataset.libPath || '');
+});
 
 async function showLog(id) {
   try {
