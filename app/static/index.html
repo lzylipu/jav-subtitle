@@ -305,19 +305,21 @@ pre.help{background:var(--field);border:1px solid var(--line);border-radius:16px
      行高锁死（tr{height:var(--rowh)}）才能保证「一眼就是 10 行」。
      +2px 是容器上下边框，少算这一下就只剩 9 行多一点（实测踩过） */
   :root{--rowh:40px;--thead:34px}
-  .shell{grid-template-columns:1fr}
+  .shell{grid-template-columns:1fr;align-content:start}
   /* 窄屏才上下堆：两块都是固定 10 行高，多的在各自框里滚。
      stack 不许 flex:1 —— 会把任务卡片拉满整屏，卡片底下一大片空白 */
   .stack{flex:0 0 auto;display:flex;flex-direction:column}
   #jobsView{flex:0 0 auto;min-height:0;height:auto}
-  aside{position:static;flex:none;height:auto;margin:8px 8px 0;padding:10px}
+  aside{position:static;align-self:start;flex:none;height:auto;margin:8px 8px 0;padding:10px}
   .brand{margin-bottom:10px}
   nav{flex-direction:row;overflow-x:auto;gap:4px;padding-bottom:2px}
   /* 手机横排导航恢复普通 flex 图标流，避免绝对定位图标挤压短按钮文字。 */
   nav button{width:auto;white-space:nowrap;padding:7px 10px;display:flex;align-items:center;justify-content:center;gap:6px;text-align:center}
   nav button svg{position:static;left:auto;top:auto;transform:none}
   nav hr{display:none}
-  aside .foot{margin-top:6px;padding-top:6px;border-top:1px solid var(--line)}
+  /* 手机：退出登录收成右上角小按钮，别占整行大框把日志内容往下顶 */
+  aside .foot{display:flex;justify-content:flex-end;margin-top:4px;padding-top:4px;border-top:0}
+  aside .foot button{width:auto;height:32px;padding:0 13px;font-size:12.5px;border-radius:10px;gap:6px}
   main{padding:8px}
   .pane{min-height:0;padding:14px;border-radius:18px}
   .setHead{flex-direction:column;gap:10px}

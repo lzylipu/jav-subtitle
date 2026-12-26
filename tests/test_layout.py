@@ -397,6 +397,15 @@ class GlassPolishTest(unittest.TestCase):
         self.assertIn("transition:filter .18s ease", css)
         self.assertIn("transition:background .18s ease", css)
 
+    def test_mobile_logout_is_compact_not_full_width_bar(self):
+        """手机端退出登录收成右上角小按钮，别占整行大框把日志内容往下顶。"""
+        css = html()
+        self.assertIn("aside .foot{display:flex;justify-content:flex-end;margin-top:4px;padding-top:4px;border-top:0}", css)
+        self.assertIn("aside .foot button{width:auto;height:32px;padding:0 13px;font-size:12.5px", css)
+        # 头部不再被 min-height:100vh 的网格拉伸：header 内容高度即高度，日志内容紧跟其后
+        self.assertIn(".shell{grid-template-columns:1fr;align-content:start}", css)
+        self.assertIn("aside{position:static;align-self:start", css)
+
 
 if __name__ == "__main__":
     unittest.main()
