@@ -142,7 +142,7 @@ class ShellFillsWidthTest(unittest.TestCase):
                       "  height:38px;min-width:84px;padding:0 14px;font-size:14px;", page)
         self.assertIn(".jobBar>select{height:38px;min-width:0;width:auto;padding:0 10px;font-size:14px}", page)
         # 媒体库栏：同一高度，桌面一行排开
-        self.assertIn(".bar.libBar{display:flex;gap:6px;align-items:stretch;margin:0 0 8px}", page)
+        self.assertIn(".bar.libBar{display:flex;gap:6px;align-items:stretch;margin:0 0 14px}", page)
         self.assertIn(".libBar>button{display:inline-flex;align-items:center;justify-content:center;\n"
                       "  height:38px;", page)
         # 窄屏：三按钮三等分一行 + 两下拉二等分一行，媒体库 2×2
@@ -191,41 +191,24 @@ class ShellFillsWidthTest(unittest.TestCase):
         self.assertIn("#libView{flex:0 0 auto;height:auto}", narrow)
         self.assertIn("#jobsView{flex:0 0 auto;min-height:0;height:auto}", narrow)
 
-    def test_list_bottom_fades_instead_of_hard_cut(self):
-        """列表超出一屏时底部渐隐，不让最后一行被硬切成半行。
-
-        左栏行高 44、右栏 57，同一个框高下切的位置天然不一样，看着就是
-        「一边多露半行、一边刚好收在行底」的参差。渐隐之后两边都是「下面还有」。
-        只有真溢出才渐隐，否则最后一行会被弄虚。
-        """
+    def test_list_bottom_keeps_radius_without_fade(self):
+        """列表底部保留完整圆角，不再用透明渐变制造阴影或残影。"""
         page = html()
-        self.assertIn(".tablewrap.more table{-webkit-mask-image:linear-gradient(to bottom,"
-                      "#000 calc(100% - 22px),transparent 100%);", page)
-        self.assertIn("function syncFade()", page)
-        self.assertIn("wrap.classList.toggle('more', wrap.scrollHeight > wrap.clientHeight + 2)", page)
-        # 三处接线：任务渲染后、媒体库渲染后、滚动/改窗口大小时
-        self.assertIn("syncJobsHint(items.length, total);\n    syncFade();", page)
-        self.assertIn("syncFade();\n    $('checkAll').checked = false;", page)
-        self.assertIn("addEventListener('resize', () => syncFade())", page)
+        self.assertNotIn(".tablewrap.more table", page)
+        self.assertNotIn("mask-image:linear-gradient(to bottom", page)
+        self.assertIn("border-radius:16px;background:var(--fill);background-clip:padding-box", page)
 
     def test_both_panes_share_one_vertical_rhythm(self):
-        """两栏从上到下必须是同一套节奏：标题行 28 → 工具栏 38 → 次要行 24 → 表格。
-
-        用户实测骂过：「左边高右边低……是不是按钮统一放在一条线上」「下面底部
-        你要不就都顶格、要不都有个多少条」。原因是左栏多了 infoLine + crumb 两行、
-        右栏底部多一行 scrollHint，表格顶边就差 37px（1280 下 76px）。
-        """
+        """两栏使用相同的两行标题和 head14/bar14/meta12 垂直间距。"""
         page = html()
-        # 标题行固定高 + 说明只许一行（换行会把工具栏顶下去）
-        self.assertIn(".paneHead{display:flex;align-items:baseline;gap:10px;flex-wrap:nowrap;\n"
-                      "  height:28px;min-height:28px;margin:0 0 8px;overflow:hidden}", page)
-        self.assertIn("white-space:nowrap;overflow:hidden;text-overflow:ellipsis}", page)
-        # 两个工具栏上下留白一致（之前 6px vs 10px，差 4px）
+        self.assertIn(".paneHead{display:block;height:auto;min-height:0;margin:0 0 14px;overflow:visible}", page)
+        self.assertIn(".paneHead .hint{display:block;margin:2px 0 0;line-height:18px;\n"
+                      "  white-space:normal;overflow:visible;text-overflow:clip}", page)
         self.assertIn(".bar.jobBar{display:grid;grid-template-columns:auto auto auto "
-                      "minmax(0,1fr) minmax(0,1fr);\n  gap:8px;align-items:stretch;margin:0 0 8px}", page)
-        self.assertIn(".bar.libBar{display:flex;gap:6px;align-items:stretch;margin:0 0 8px}", page)
-        # 次要行两栏都有、都是 24px
-        self.assertIn(".metaRow{display:flex;align-items:center;gap:8px;height:24px;min-height:24px;", page)
+                      "minmax(0,1fr) minmax(0,1fr);\n  gap:8px;align-items:stretch;margin:0 0 14px}", page)
+        self.assertIn(".bar.libBar{display:flex;gap:6px;align-items:stretch;margin:0 0 14px}", page)
+        self.assertIn(".metaRow{display:flex;align-items:center;gap:8px;height:24px;min-height:24px;\n"
+                      "  margin:0 0 12px", page)
         self.assertNotIn('class="infoLine"', page)
         self.assertNotIn('class="scrollHint"', page)
         # 两栏各一个 metaRow，且都在表格前面（不许有一栏把提示放表格后面）
