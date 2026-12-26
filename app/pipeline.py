@@ -118,18 +118,22 @@ def existing_ja_work(job: dict, video: Path) -> Path:
     return ja_work_path_for(video)
 
 
-def resume_stage(video: Path, settings: Settings) -> tuple[str, dict]:
+def resume_stage(video: Path, settings: Settings, media: dict | None = None,
+                 directory_names: list[str] | None = None) -> tuple[str, dict]:
     """看硬盘和索引清单，决定这部片该从哪一阶段开始。
 
     返回值给入队用：stage 是起点，extra 是要顺手写进 job 的路径。
     判断只看「文件真的在不在」，索引里记了但盘上没有的一律当没做过。
+    ``media`` / ``directory_names`` 允许批量入队时复用查询结果，避免 2000 部片
+    每条都重新连库、重复 scandir 同一个目录。
     """
     target, sidecar_ja = target_paths(video, settings.target_language)
-    media = media_get(str(video)) or {}
+    if media is None:
+        media = media_get(str(video)) or {}
     if not settings.overwrite_existing:
         if _usable(target):
             return "done", {"zh_srt": str(target)}
-        if find_local_subtitle(video) is not None:
+        if find_local_subtitle(video, directory_names) is not None:
             return "done", {}
     if not media_cache_matches(media, video):
         # 同路径换片后，路径哈希不变的旧音频/日文字幕一律不得续用。
@@ -838,8 +842,8 @@ def enqueue_report(root: str | None = None, force: bool = False, limit: int = 0)
     if scope != media_root and not scope.is_relative_to(media_root):
         raise ValueError("目录不在媒体根目录内")
 
-    report = {"queued": 0, "already": 0, "done": 0, "no_file": 0, "missing": 0,
-              "by_stage": {}}
+    report = {"queued": 0, "new": 0, "requeued": 0, "already": 0, "done": 0,
+              "no_file": 0, "missing": 0, "by_stage": {}}
     with connect() as conn:
         rows = conn.execute(
             "SELECT * FROM media WHERE status!='missing' ORDER BY path").fetchall()
@@ -853,8 +857,24 @@ def enqueue_report(root: str | None = None, force: bool = False, limit: int = 0)
         report["missing"] = conn.execute(
             f"SELECT COUNT(*) c FROM media WHERE status='missing' AND {clause}",
             params).fetchone()["c"]
-        existing_jobs = {r["video_path"] for r in conn.execute(
-            "SELECT video_path FROM jobs").fetchall()}
+        # 历史任务（完成/失败/跳过/已失效）不能挡住重新入队：只把真正还在
+        # pending/running 的任务算「已在队列」，其余记录原行复用重新排队。
+        existing_jobs = {r["video_path"]: dict(r) for r in conn.execute(
+            "SELECT id, video_path, status, stage FROM jobs").fetchall()}
+        media_rows = {r["path"]: dict(r) for r in rows}
+        subtitle_dirs: dict[Path, list[str]] = {}
+
+        def directory_names(folder: Path) -> list[str]:
+            if folder not in subtitle_dirs:
+                try:
+                    subtitle_dirs[folder] = [
+                        entry.name for entry in os.scandir(folder)
+                        if entry.is_file(follow_symlinks=False)
+                    ]
+                except OSError:
+                    subtitle_dirs[folder] = []
+            return subtitle_dirs[folder]
+
         queued = 0
         for row in rows:
             if limit > 0 and queued >= limit:
@@ -877,26 +897,45 @@ def enqueue_report(root: str | None = None, force: bool = False, limit: int = 0)
                         or stat.st_size != row["size"] or stat.st_mtime != row["mtime"]
                         or time.time() - stat.st_mtime < settings.min_file_age):
                     continue
-            if str(video) in existing_jobs:
+            existing = existing_jobs.get(str(video))
+            if existing and existing["status"] in ("pending", "running"):
                 report["already"] += 1
                 continue
-            stage, extra = resume_stage(video, settings)
+            stage, extra = resume_stage(
+                video, settings, media=media_rows.get(str(video)),
+                directory_names=directory_names(video.parent))
             if stage == "done":
-                # 已经有中文字幕：不建任务，也不留记录。删了字幕再扫还能重新排队。
+                # 已经有中文字幕/本地字幕：不建任务，也不留记录。删了字幕再扫还能重新排队。
                 conn.execute("UPDATE media SET translate_done=1 WHERE path=?", (str(video),))
                 report["done"] += 1
                 continue
-            columns = {"video_path": str(video), "stage": stage, "status": "pending",
-                       "created_at": now(), "updated_at": time.time(), **extra}
-            keys = ", ".join(columns)
-            marks = ", ".join("?" * len(columns))
-            conn.execute(f"INSERT INTO jobs({keys}) VALUES({marks})", tuple(columns.values()))
-            existing_jobs.add(str(video))
+            if existing:
+                # 复用的历史任务行必须先清掉上一轮残留状态，否则 worker 会把它
+                # 当成旧进度继续跑；已抽好的音频/日文字幕由 resume_stage 重新给出。
+                conn.execute(
+                    "UPDATE jobs SET stage=?, status='pending', attempts=0, next_attempt_at=0, "
+                    "progress=0, message='重新加入队列', error='', audio_path=?, ja_srt=?, "
+                    "zh_srt='', duration=0, char_count=0, cached_chars=0, detected_language='', "
+                    "scrape_round=0, scrape_blocked=0, asr_seconds=0, translate_seconds=0, "
+                    "started_at='', finished_at='', lease_id='', updated_at=? WHERE id=?",
+                    (stage, extra.get("audio_path", ""), extra.get("ja_srt", ""),
+                     time.time(), existing["id"]),
+                )
+                report["requeued"] += 1
+            else:
+                columns = {"video_path": str(video), "stage": stage, "status": "pending",
+                           "created_at": now(), "updated_at": time.time(), **extra}
+                keys = ", ".join(columns)
+                marks = ", ".join("?" * len(columns))
+                conn.execute(f"INSERT INTO jobs({keys}) VALUES({marks})", tuple(columns.values()))
+                existing_jobs[str(video)] = {"status": "pending", "stage": stage}
+                report["new"] += 1
             queued += 1
             report["by_stage"][stage] = report["by_stage"].get(stage, 0) + 1
     report["queued"] = queued
     if queued:
-        add_event(0, f"用户选择目录 {scope}：新入队 {queued} 部"
+        suffix = f"（其中历史记录重新排队 {report['requeued']}）" if report["requeued"] else ""
+        add_event(0, f"用户选择目录 {scope}：新入队 {queued} 部{suffix}"
                      + (f"（已有字幕跳过 {report['done']}）" if report["done"] else ""), "info")
     return report
 
@@ -925,7 +964,7 @@ def count_pending(scope: str | None = None) -> dict:
         except OSError:
             continue
         total += 1
-        if row["status"] is not None:
+        if row["status"] in ("pending", "running"):
             queued += 1
     return {"videos": total, "in_queue": queued, "not_queued": total - queued}
 

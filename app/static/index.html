@@ -1155,13 +1155,15 @@ $('enqueueSel').onclick = async () => {
   const picks = [...document.querySelectorAll('.pick')].filter(el => el.checked).map(el => el.dataset.path);
   const targets = picks.length ? picks : [state.libPath];
   const limit = 0;
-  const sum = {queued: 0, already: 0, done: 0, no_file: 0, missing: 0, by_stage: {}};
+  const sum = {queued: 0, new: 0, requeued: 0, already: 0, done: 0, no_file: 0, missing: 0, by_stage: {}};
   const btn = $('enqueueSel');
   try {
     await withBusy(btn, '入队中…', async () => {
       for (const p of targets) {
         const r = await api('/api/enqueue', 'POST', {path: p, force: true, limit}, {timeout: 120000});
         sum.queued += r.queued || 0;
+        sum.new += r.new || 0;
+        sum.requeued += r.requeued || 0;
         sum.already += r.already || 0;
         sum.done += r.done || 0;
         sum.no_file += r.no_file || 0;
@@ -1174,7 +1176,8 @@ $('enqueueSel').onclick = async () => {
       const st = Object.entries(sum.by_stage).map(([k, v]) => `${stageText(k)} ${v}`).join(' / ');
       parts.push(`新入队 ${sum.queued} 部${st ? `（${st}）` : ''}`);
     }
-    if (sum.already) parts.push(`已在队列 ${sum.already}`);
+    if (sum.requeued) parts.push(`其中历史记录重新排队 ${sum.requeued} 部`);
+    if (sum.already) parts.push(`已在队列 ${sum.already} 部`);
     if (sum.done) parts.push(`已有字幕跳过 ${sum.done}`);
     if (sum.no_file) parts.push(`文件不在 ${sum.no_file}`);
     if (sum.missing) parts.push(`失效记录 ${sum.missing} 条已跳过`);

@@ -127,6 +127,57 @@ class QueueTests(unittest.TestCase):
         claimed = pipeline.claim("scrape")
         self.assertEqual(claimed["id"], ids[-1], "高优先级先出队")
 
+    def test_historical_jobs_are_requeued_not_blocked(self):
+        """历史完成/失败/跳过的任务记录不能挡住「重新加入队列」，也不能重复建行。"""
+        videos = []
+        for name, status in (("done.mp4", "done"), ("failed.mp4", "failed"),
+                             ("skipped.mp4", "skipped"), ("pending.mp4", "pending")):
+            video = self._video(name)
+            videos.append(video)
+            scan_media(str(self.tmp))
+        scan_media(str(self.tmp))
+        self.assertEqual(pipeline.queue_indexed(force=True), 4)
+        with connect() as conn:
+            for video in videos:
+                status = video.stem
+                conn.execute("UPDATE jobs SET status=? WHERE video_path=?",
+                             (status, str(video)))
+            before = conn.execute("SELECT id, video_path FROM jobs ORDER BY id").fetchall()
+        report = pipeline.enqueue_report(force=True)
+        self.assertEqual(report["queued"], 3)
+        self.assertEqual(report["new"], 0)
+        self.assertEqual(report["requeued"], 3)
+        self.assertEqual(report["already"], 1, "只有 pending 记录算已在队列")
+        with connect() as conn:
+            rows = conn.execute(
+                "SELECT id, video_path, status, error, progress FROM jobs ORDER BY id").fetchall()
+        self.assertEqual([(r["id"], r["video_path"]) for r in rows],
+                         [(r["id"], r["video_path"]) for r in before],
+                         "复用原任务行，不产生重复记录")
+        self.assertEqual([r["status"] for r in rows], ["pending"] * 4)
+        self.assertTrue(all(r["error"] == "" and r["progress"] == 0 for r in rows),
+                        "重新排队前清掉上一轮的报错与进度")
+
+    def test_done_video_with_subtitle_stays_done_even_with_history(self):
+        video = self._video("finished.mp4")
+        zh, _ = target_paths(video, "zh-CN")
+        zh.write_text("1\n00:00:00,000 --> 00:00:01,000\n好了\n", encoding="utf-8")
+        scan_media(str(self.tmp))
+        with connect() as conn:
+            stamp = "2026-01-01T00:00:00+08:00"
+            conn.execute(
+                "INSERT INTO jobs(video_path,status,stage,created_at,updated_at) "
+                "VALUES(?,?,?,?,?)", (str(video), "done", "done", stamp, 1))
+        report = pipeline.enqueue_report(force=True)
+        self.assertEqual(report["queued"], 0)
+        self.assertEqual(report["requeued"], 0)
+        self.assertEqual(report["already"], 0)
+        self.assertEqual(report["done"], 1)
+        with connect() as conn:
+            row = conn.execute("SELECT status FROM jobs WHERE video_path=?",
+                               (str(video),)).fetchone()
+        self.assertEqual(row["status"], "done", "有成品字幕的不会因为历史任务记录被重新排队")
+
 
 if __name__ == "__main__":
     unittest.main()
