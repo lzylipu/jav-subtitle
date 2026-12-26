@@ -98,18 +98,7 @@ if (root) {
     setCfg(L.stats, cfg(BASE.stats, DARK.stats));
     navMode = null;
     ensureNavConfig(touchLayout());
-    // 明暗=换一张烘焙好的壁纸（浅色白洗、暗色压暗）。换完要等图真的解码完再让它重新采样，
-    // 否则会把上一张的像素烤进 canvas。
-    const bg = document.querySelector(".stage-bg");
-    if (bg) {
-      const want = dark ? "/static/wallpaper-dark.jpg" : "/static/wallpaper-light.jpg";
-      if (bg.getAttribute("src") !== want) {
-        const done = () => window.__liquidGlass?.markChanged?.();
-        bg.addEventListener("load", done, { once: true });
-        bg.setAttribute("src", want);
-        if (bg.complete) done();
-      }
-    }
+    // 背景只由 HTML 固定引用；主题切换仅调整滤镜和玻璃材质，不再二次替换壁纸。
     window.__liquidGlass?.markChanged?.();
   }
 

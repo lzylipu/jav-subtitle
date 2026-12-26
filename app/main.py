@@ -45,8 +45,7 @@ ANON_PATHS = ("/login", "/api/login", "/api/logout",
               "/static/logo.png", "/static/favicon.png", "/static/apple-touch-icon.png")
 # 壁纸和玻璃库也必须在登录页取到：登录页本身就是它们的第一屏，
 # 漏进白名单的话 303 跳登录 → 背景图裂图，只剩一块灰底（v3.12 就是这样）
-ANON_STATIC = ("macos-sequoia-16x9.jpg", "wallpaper-light.jpg", "wallpaper-dark.jpg",
-               "liquidglass.js", "glass-init.js")
+ANON_STATIC = ("wallpapers/tahoe-beach-dawn.jpg", "liquidglass.js", "glass-init.js")
 
 
 class NeedLogin(HTTPException):
@@ -447,12 +446,11 @@ _ICONS = {"logo.png": "logo.png", "favicon.png": "favicon.png",
           "apple-touch-icon.png": "apple-touch-icon.png"}
 # 液态玻璃外壳要用的两个前端资源 + 壁纸（登录页和后台都要取，同样不走鉴权）。
 # 白名单而不是整目录 StaticFiles：避免把 app/static 下任何东西都暴露出去。
-_ASSETS = {"macos-sequoia-16x9.jpg": 86400,
-           "wallpaper-light.jpg": 86400, "wallpaper-dark.jpg": 86400,
+_ASSETS = {"wallpapers/tahoe-beach-dawn.jpg": 86400,
            "liquidglass.js": 600, "glass-init.js": 60}
 
 
-@app.get("/static/{name}")
+@app.get("/static/{name:path}")
 def static_icon(name: str):
     if name in _ICONS:
         return FileResponse(STATIC_DIR / _ICONS[name],
@@ -558,7 +556,8 @@ class TokenBody(BaseModel):
 
 @app.get("/")
 def home():
-    return FileResponse(Path(__file__).parent / "static" / "index.html")
+    return FileResponse(Path(__file__).parent / "static" / "index.html",
+                        headers={"Cache-Control": "no-store"})
 
 
 # ------------------------------------------------------------------ settings

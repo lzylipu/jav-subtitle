@@ -74,12 +74,34 @@ class LoginTests(unittest.TestCase):
             self.assertNotEqual(self.client.get(path).status_code, 401)
 
     def test_login_page_assets_are_anonymous(self):
-        """登录页自己要用壁纸和玻璃库：漏了就是 303 跳登录 → 背景裂图只剩灰底"""
-        for name in ("macos-sequoia-16x9.jpg", "liquidglass.js", "glass-init.js"):
+        """登录页只匿名开放唯一壁纸和玻璃库，其余静态资源仍要求登录。"""
+        for name in ("wallpapers/tahoe-beach-dawn.jpg", "liquidglass.js", "glass-init.js"):
             r = self.client.get(f"/static/{name}")
             self.assertEqual(r.status_code, 200, name)
-        # 白名单之外的东西仍然要登录
+        for old in ("macos-sequoia-16x9.jpg", "wallpaper-light.jpg", "wallpaper-dark.jpg"):
+            self.assertEqual(self.client.get(f"/static/{old}").status_code, 303)
         self.assertEqual(self.client.get("/static/index.html").status_code, 303)
+
+    def test_pages_use_one_fixed_wallpaper_and_home_is_not_cached(self):
+        login = self.client.get("/login")
+        self.assertEqual(login.status_code, 200)
+        self.assertIn("/static/wallpapers/tahoe-beach-dawn.jpg", login.text)
+        self.assertNotIn("wallpaper-light.jpg", login.text)
+        _, password = main.web_credentials()
+        self.client.post("/api/login", json={"username": "admin", "password": password})
+        home = self.client.get("/")
+        self.assertEqual(home.status_code, 200)
+        self.assertEqual(home.headers.get("cache-control"), "no-store")
+        self.assertIn("/static/wallpapers/tahoe-beach-dawn.jpg", home.text)
+        self.assertNotIn("macos-sequoia-16x9.jpg", home.text)
+        self.assertNotIn(".tablewrap.more table", home.text)
+        self.assertIn("nav button{position:relative", home.text)
+        self.assertIn("left:14px", home.text)
+        self.assertIn(".paneHead{display:block", home.text)
+        glass = self.client.get("/static/glass-init.js")
+        self.assertEqual(glass.status_code, 200)
+        self.assertNotIn("wallpaper-light.jpg", glass.text)
+        self.assertNotIn("wallpaper-dark.jpg", glass.text)
 
 
 class SessionTokenTests(unittest.TestCase):
