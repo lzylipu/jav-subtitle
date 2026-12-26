@@ -50,6 +50,17 @@ class CleanSecretTests(unittest.TestCase):
         self.assertEqual(T.cache_namespace("bing", "gpt-4o-mini"), "bing")
         self.assertNotEqual(T.cache_namespace("google"), T.cache_namespace("bing"))
 
+    def test_cache_namespace_includes_language_and_endpoint_context(self):
+        zh = T.cache_namespace("openai", "m", source_language="ja",
+                               target_language="zh-CN", base_url="https://a/v1")
+        en = T.cache_namespace("openai", "m", source_language="ja",
+                               target_language="en", base_url="https://a/v1")
+        other = T.cache_namespace("openai", "m", source_language="ja",
+                                  target_language="zh-CN", base_url="https://b/v1")
+        self.assertNotEqual(zh, en)
+        self.assertNotEqual(zh, other)
+        self.assertNotIn("https://", zh)
+
 
 class FakeTranslator(T.BaseTranslator):
     """把上游换成一个可控函数，专测对齐/重试逻辑。"""
@@ -279,6 +290,24 @@ class BingTests(unittest.TestCase):
         with self.assertRaises(T.TranslationError):
             tr.translate_texts(["a"])
 
+    def test_blank_translation_is_rejected_not_written_as_success(self):
+        T.limiter.reset()
+        tr = T.BingTranslator("ja", "zh-CN", retries=1, rpm=0, min_interval=0)
+        tr.client = _client(lambda r: httpx.Response(200, json=[{"translations": [{"text": ""}]}]))
+        with self.assertRaises(T.TranslationError):
+            tr.translate_texts(["こんにちは"])
+
+    def test_permanent_400_does_not_enter_retry_loop(self):
+        calls = []
+        tr = T.BingTranslator("ja", "zh-CN", retries=4, rpm=0, min_interval=0)
+        def handler(request):
+            calls.append(1)
+            return httpx.Response(400, text="bad request")
+        tr.client = _client(handler)
+        with self.assertRaises(T.FatalTranslationError):
+            tr.translate_texts(["a"])
+        self.assertEqual(len(calls), 1)
+
 
 class DeepLTests(unittest.TestCase):
     def test_free_key_uses_api_free_endpoint(self):
@@ -339,6 +368,14 @@ class FactoryTests(unittest.TestCase):
         key1 = T.translator_cache_key("deepl", self.SETTINGS)
         key2 = T.translator_cache_key("deepl", dict(self.SETTINGS, deepl_api_key="other"))
         self.assertNotEqual(key1, key2)
+
+    def test_cache_key_changes_with_runtime_request_settings(self):
+        key = T.translator_cache_key("openai", self.SETTINGS)
+        for field, value in (("translate_timeout", 10), ("translate_retries", 1),
+                             ("translate_rpm", 1), ("translate_min_interval", 99.0)):
+            with self.subTest(field=field):
+                changed = T.translator_cache_key("openai", dict(self.SETTINGS, **{field: value}))
+                self.assertNotEqual(key, changed)
 
 
 class ConfigReadyTests(unittest.TestCase):

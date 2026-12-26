@@ -84,6 +84,7 @@ class ChainTests(unittest.TestCase):
         self.assertEqual(tr.translate_texts(["a"]), ["译文"])
         self.assertTrue(tr.degraded)
         self.assertEqual(tr.active_name, "google")
+        self.assertEqual(tr.last_provider, "google")
         self.assertEqual(len(tr.switch_notes), 1)
         # 播报用中文渠道名，用户一眼能看懂
         self.assertIn("DeepL", tr.switch_notes[0])
@@ -142,6 +143,38 @@ class ChainTests(unittest.TestCase):
         tr = self.chain("ok", "ok", "ok")
         tr.close()
         self.assertTrue(all(e.closed for _, e in tr.entries))
+
+    def test_pipeline_stores_fallback_result_under_actual_provider(self):
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        from app import pipeline
+        from app.db import connect, init_db, now
+
+        env.reset()
+        init_db()
+        with tempfile.TemporaryDirectory() as tmp:
+            video = Path(tmp) / "movie.mp4"
+            video.write_bytes(b"video")
+            source = Path(tmp) / "movie.ja.srt"
+            source.write_text("1\n00:00:01,000 --> 00:00:02,000\nこんにちは\n", encoding="utf-8")
+            with connect() as conn:
+                conn.execute("INSERT INTO media(path,size,mtime,discovered_at,updated_at) VALUES(?,?,?,?,?)",
+                             (str(video), 1, 1.0, "t", "t"))
+                job_id = conn.execute(
+                    "INSERT INTO jobs(video_path,stage,status,created_at) VALUES(?,?,?,?)",
+                    (str(video), "translate", "running", now())).lastrowid
+            settings = Settings(media_root=tmp, translate_provider="deepl",
+                                translate_fallback="bing", tm_enabled=True)
+            chain = ChainTranslator([("deepl", FakeEngine("deepl", "fatal")),
+                                     ("bing", FakeEngine("bing", "ok", "你好"))], primary="deepl")
+            with mock.patch.object(pipeline, "translator", return_value=chain):
+                pipeline.handle_translate({"id": job_id, "video_path": str(video),
+                                           "ja_srt": str(source)}, settings)
+            with connect() as conn:
+                keys = [row[0] for row in conn.execute("SELECT key FROM tm")]
+            self.assertTrue(any(key.startswith("bing:") for key in keys), keys)
+            self.assertFalse(any(key.startswith("deepl:") for key in keys), keys)
 
 
 class BuildTranslatorTests(unittest.TestCase):

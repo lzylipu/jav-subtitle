@@ -585,7 +585,10 @@ def handle_translate(job: dict, settings: Settings) -> None:
         texts = [c.text for c in chunk]
         # 命名空间跟着当前实际干活的渠道走（走降级链时可能是备用渠道）
         provider_now = getattr(engine, "active_name", None) or settings.translate_provider
-        model = cache_namespace(provider_now, settings.openai_model)
+        model = cache_namespace(provider_now, settings.openai_model,
+                                source_language=settings.source_language,
+                                target_language=settings.target_language,
+                                base_url=settings.openai_base_url)
         cached = tm_lookup(texts, model) if settings.tm_enabled else {}
         result: list[str | None] = [None] * len(chunk)
         missing: list[int] = []
@@ -633,7 +636,15 @@ def handle_translate(job: dict, settings: Settings) -> None:
                           f"有 {len(missed)} 条反复翻不过，先保留日文原文（例如：{missed[0][:24]}）",
                           "warn")
             if settings.tm_enabled:
-                tm_store([(texts[i], result[i] or "") for i in missing], model)
+                actual_provider = (getattr(engine, "last_provider", None)
+                                   or getattr(engine, "active_name", None)
+                                   or provider_now)
+                actual_model = cache_namespace(
+                    actual_provider, settings.openai_model,
+                    source_language=settings.source_language,
+                    target_language=settings.target_language,
+                    base_url=settings.openai_base_url)
+                tm_store([(texts[i], result[i] or "") for i in missing], actual_model)
 
         translated.extend(value or "" for value in result)
         done_ratio = (start + len(chunk)) / total

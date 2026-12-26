@@ -15,6 +15,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
@@ -113,12 +114,18 @@ def normalize_provider(raw: str | None) -> str:
     return name if name in PROVIDERS else "openai"
 
 
-def cache_namespace(provider: str, model: str = "") -> str:
-    """翻译记忆的命名空间。换渠道必须换 namespace，否则机翻结果会污染大模型缓存。"""
+def cache_namespace(provider: str, model: str = "", *, source_language: str = "",
+                    target_language: str = "", base_url: str = "") -> str:
+    """翻译记忆命名空间；不传上下文时保留旧格式供旧调用方使用。"""
     provider = normalize_provider(provider)
-    if provider == "openai":
-        return f"openai:{model or 'default'}"
-    return provider
+    base = f"openai:{model or 'default'}" if provider == "openai" else provider
+    if not (source_language or target_language or base_url):
+        return base
+    # OpenAI 兼容接口同名模型也可能来自不同服务，地址只留摘要，避免泄露凭据。
+    endpoint = (hashlib.sha256(base_url.strip().encode("utf-8")).hexdigest()[:12]
+                if provider == "openai" and base_url else "")
+    context = f"v2:{source_language.strip().lower() or 'auto'}:{target_language.strip() or 'default'}"
+    return ":".join(piece for piece in (base, endpoint, context) if piece)
 
 
 def _lang(provider: str, code: str) -> str:
@@ -268,9 +275,12 @@ class BaseTranslator:
                 raise TranslationError("队列正在停止，放弃本次翻译")
             try:
                 out = self._request(texts)
-                if len(out) != len(texts):
+                if not isinstance(out, list) or len(out) != len(texts):
+                    size = len(out) if isinstance(out, list) else type(out).__name__
                     raise ShapeError(
-                        f"返回条数不符：发了 {len(texts)} 条，回来 {len(out)} 条")
+                        f"返回条数不符：发了 {len(texts)} 条，回来 {size} 条")
+                if any(not isinstance(value, str) or not value.strip() for value in out):
+                    raise ShapeError("上游返回了空译文或非文本内容")
                 return out
             except ShapeError as exc:
                 # 条数不对时重发同一批基本还是不对（模型这轮就是没数清），
@@ -306,6 +316,8 @@ class BaseTranslator:
             retry_after = _parse_retry_after(response.headers.get("retry-after"))
             seconds = limiter.note_429(retry_after, self.backoff_429)
             raise RateLimitedError(f"上游限流 429，全体冷却 {int(seconds)} 秒")
+        if code == 413:
+            raise ShapeError("HTTP 413：请求批次过大，直接拆小后重试")
         if code in (500, 502, 503, 504):
             raise TranslationError(f"HTTP {code}: {response.text[:200]}")
         if code >= 400:
@@ -318,6 +330,8 @@ class BaseTranslator:
                 raise FatalTranslationError(f"DeepL 额度已用完：{text}")
             if "model_not_found" in text or "no available channel" in text.lower():
                 raise FatalTranslationError(f"模型不可用：{text}")
+            if 400 <= code < 500 and code != 408:
+                raise FatalTranslationError(f"翻译请求存在永久错误 HTTP {code}: {text}")
             raise TranslationError(f"HTTP {code}: {text}")
         limiter.note_success()
 
@@ -478,7 +492,7 @@ class GoogleTranslator(BaseTranslator):
         self._check_status(response)
         try:
             data = response.json()
-            return [str(x) for x in data[0]]
+            return list(data[0])
         except (ValueError, KeyError, IndexError, TypeError) as exc:
             raise TranslationError("谷歌翻译响应格式不是预期的 [译文字典]") from exc
 
@@ -520,7 +534,7 @@ class BingTranslator(BaseTranslator):
             out = []
             for item in data:
                 translated = item["translations"][0]["text"]
-                out.append(str(translated))
+                out.append(translated)
             return out
         except (ValueError, KeyError, IndexError, TypeError) as exc:
             raise TranslationError("必应翻译响应格式不是预期的 [ {translations} ]") from exc
@@ -607,7 +621,7 @@ class DeepLTranslator(BaseTranslator):
 
         self._check_status(response)
         try:
-            out = [str(t["text"]) for t in response.json()["translations"]]
+            out = [t["text"] for t in response.json()["translations"]]
             return out
         except (ValueError, KeyError, TypeError) as exc:
             raise TranslationError("DeepL 响应格式不是预期的 {translations}") from exc
@@ -643,6 +657,7 @@ class ChainTranslator:
         self.entries = entries                       # [(渠道名, 引擎)]
         self.primary = primary or (entries[0][0] if entries else "")
         self.index = 0
+        self.last_provider = self.primary
         self.last_misses: list[str] = []
         self.switch_notes: list[str] = []            # pipeline 拿去写日志给人看
         self._announced: set[str] = set()
@@ -716,6 +731,7 @@ class ChainTranslator:
                                             f"已自动切到「{PROVIDER_LABELS.get(nxt, nxt)}」：{brief}")
                 continue
             self.index = i
+            self.last_provider = name
             self.last_misses = getattr(engine, "last_misses", []) or []
             return outputs
         raise FatalTranslationError(
@@ -778,6 +794,8 @@ def translator_cache_key(provider: str, settings: Any) -> tuple:
 
     name = normalize_provider(provider)
     base = (name, get("source_language"), get("target_language"),
+            get("translate_timeout"), get("translate_retries"),
+            get("translate_rpm"), get("translate_min_interval"),
             get("translate_429_backoff"),
             # 备用渠道变了也要重建，否则新加的备用渠道不会生效
             get("translate_fallback"))
