@@ -365,5 +365,38 @@ class MobileTest(unittest.TestCase):
         self.assertIn(".tablewrap:has(td.empty) table{min-width:0}", css)
 
 
+class GlassPolishTest(unittest.TestCase):
+    """二轮 UI 打磨：悬浮不做黑底、表头贴圆角、日志不撑满屏、主题切换不拖沓。"""
+
+    def test_hover_uses_light_glass_not_field(self):
+        css = html()
+        self.assertIn("--hover:rgba(255,255,255,.58)", css)
+        self.assertIn("--hover:rgba(255,255,255,.12)", css)
+        self.assertIn("button:hover{background:var(--hover)}", css)
+        self.assertIn("tbody tr:hover td{background:var(--hover)}", css)
+        self.assertIn(".foot button:hover{background:var(--hover)", css)
+
+    def test_light_theme_underlay_is_not_dark(self):
+        css = html()
+        # 亮色底不能再用暗色 stage-underlay（会让整页显得发黑）
+        self.assertIn("--bg-filter:saturate(1.05) brightness(1.12)", css)
+        self.assertIn("--stage-underlay:#dfe7ef", css)
+
+    def test_table_header_corners_follow_container_radius(self):
+        css = html()
+        self.assertIn(".tablewrap th:first-child{border-top-left-radius:15px}", css)
+        self.assertIn(".tablewrap th:last-child{border-top-right-radius:15px}", css)
+
+    def test_mobile_log_pane_does_not_stretch_full_height(self):
+        css = html()
+        self.assertIn("#logView{flex:0 0 auto;height:auto}", css)
+        self.assertIn("#logView .tablewrap{flex:0 0 auto;overflow:auto;max-height:420px}", css)
+
+    def test_theme_background_transition_is_snappy(self):
+        css = html()
+        self.assertIn("transition:filter .18s ease", css)
+        self.assertIn("transition:background .18s ease", css)
+
+
 if __name__ == "__main__":
     unittest.main()

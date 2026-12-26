@@ -100,6 +100,20 @@ if (root) {
     ensureNavConfig(touchLayout());
     // 背景只由 HTML 固定引用；主题切换仅调整滤镜和玻璃材质，不再二次替换壁纸。
     window.__liquidGlass?.markChanged?.();
+    // 背景 filter / tint 是 .18s 过渡，玻璃采样是"调用那一刻的快照"：主题刚切时
+    // 采到的是过渡前的一帧，会显得玻璃"卡住没变"。等过渡真正结束再补一次重绘，
+    // filter 没变化时不会有 transitionend，用定时器兜底。
+    const stageBg = document.querySelector(".stage-bg");
+    if (stageBg && window.__liquidGlass) {
+      let done = false;
+      const resync = () => {
+        if (done) return;
+        done = true;
+        window.__liquidGlass.markChanged?.();
+      };
+      stageBg.addEventListener("transitionend", resync, { once: true });
+      setTimeout(resync, 300);
+    }
   }
 
   function syncGlass(animate = false) {
