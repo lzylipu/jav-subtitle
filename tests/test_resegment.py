@@ -166,3 +166,20 @@ class TrimCuesTest(unittest.TestCase):
         out = drop_repeats([{"start": 0.0, "end": 1.0, "text": "はい"},
                             {"start": 1.2, "end": 2.0, "text": "うん"}])
         self.assertEqual(len(out), 2)
+
+    def test_repeated_cues_never_merge_beyond_duration_limit(self):
+        from app.asr import drop_repeats
+        out = drop_repeats([{"start": 0.0, "end": 6.0, "text": "はい"},
+                            {"start": 6.1, "end": 9.0, "text": "はい"}], max_seconds=8.0)
+        self.assertEqual(len(out), 2)
+        self.assertTrue(all(seg["end"] - seg["start"] <= 8.0 for seg in out))
+
+    def test_merge_words_handles_long_ordered_streams(self):
+        from app.asr import merge_words
+        target = [{"start": i * 2.0, "end": i * 2.0 + 0.2, "text": f"w{i % 7}"}
+                  for i in range(3000)]
+        incoming = [{"start": i * 2.0 + 0.1, "end": i * 2.0 + 0.3, "text": f"w{i % 7}"}
+                    for i in range(3000)]
+        merge_words(target, incoming)
+        self.assertEqual(len(target), 3000)
+        self.assertAlmostEqual(target[-1]["end"], 5998.3)

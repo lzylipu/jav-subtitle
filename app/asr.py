@@ -379,15 +379,20 @@ def merge_words(target: list[dict[str, Any]], incoming: list[dict[str, Any]]) ->
     候选不能只查最后 8 个词：2 秒重叠区可能包含十几个密集日语词，
     固定窗口会漏合并并制造重复字幕。这里按时间范围扫描所有可能重叠的词。
     """
+    cursor = 0
     for word in incoming:
         duplicate = None
-        for prev in target:
-            if prev["start"] > word["start"] + 0.6:
-                break
+        # target 与 incoming 都按时间升序；游标只向前移动，不再为每个词扫描整段历史。
+        while cursor < len(target) and target[cursor]["start"] < word["start"] - 0.6:
+            cursor += 1
+        index = cursor
+        while index < len(target) and target[index]["start"] <= word["start"] + 0.6:
+            prev = target[index]
             if (prev["text"] == word["text"]
                     and abs(prev["start"] - word["start"]) < 0.6):
                 duplicate = prev
                 break
+            index += 1
         if duplicate is None:
             target.append(word)
         else:
@@ -654,7 +659,10 @@ def transcribe_audio(
     # 收完再补一点「停留时间」：参考字幕相邻两条大多首尾相接，而按词边界
     # 直接落轴会留下 2~4 秒黑屏（观众会以为字幕断了）。最多向后补 1.5 秒，
     # 且不越过下一条的起点、不超过 8 秒上限。
-    result = pad_cue_tails(drop_repeats(trim_cues(result)))
+    result = pad_cue_tails(
+        drop_repeats(trim_cues(result), max_seconds=max_cue_seconds),
+        max_seconds=max_cue_seconds,
+    )
     result = clamp_cues(result, duration)
     return result, language_out, duration
 
@@ -789,13 +797,16 @@ def pad_cue_tails(segments: list[dict[str, Any]], max_pad: float = 1.5,
     return out
 
 
-def drop_repeats(segments: list[dict[str, Any]], window: float = 2.0) -> list[dict[str, Any]]:
-    """去掉紧挨着、内容一模一样的条（模型在喘气声上反复吐同一句）。"""
+def drop_repeats(segments: list[dict[str, Any]], window: float = 2.0,
+                 max_seconds: float = 8.0) -> list[dict[str, Any]]:
+    """去掉紧挨着、内容一模一样的条，但合并后仍不得超过单条时长上限。"""
     out: list[dict[str, Any]] = []
     for seg in segments:
         if out and seg["text"] == out[-1]["text"] and seg["start"] - out[-1]["end"] <= window:
-            out[-1]["end"] = max(out[-1]["end"], seg["end"])
-            continue
+            merged_end = max(out[-1]["end"], seg["end"])
+            if merged_end - out[-1]["start"] <= max_seconds:
+                out[-1]["end"] = merged_end
+                continue
         out.append(dict(seg))
     return out
 

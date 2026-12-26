@@ -159,19 +159,19 @@ def score_candidate(query: Query, name: str, release: str = "", note: str = "") 
     """给候选打 0~1 分。番号一致直接 1.0，否则比标题词覆盖率。"""
     haystack = _norm(f"{name} {release} {note}")
     if query.release:
-        compact = re.sub(r"[^a-z0-9]", "", haystack)
+        others = {re.sub(r"[^a-z0-9]", "", f"{a}{b}".lower())
+                  for a, b in RELEASE_RE.findall(haystack)}
         want = re.sub(r"[^a-z0-9]", "", query.release.lower())
-        if want in compact:
+        if others:
+            # 候选一旦出现明确番号，就只接受完整一致；标题相同或数字段相同都不能兜底。
+            return 1.0 if want in others else 0.0
+        prefix, digits = query.release.lower().split("-", 1)
+        exact = re.search(rf"(?<![a-z0-9]){re.escape(prefix)}[^a-z0-9]*{re.escape(digits)}(?![0-9])",
+                          haystack)
+        if exact:
             return 1.0
-        # 番号数字段单独出现也算半对（很多站把 PPPD-424 写成 PPPD 424 或 pppd424）。
-        # 但必须确认候选里没有「另一个明确的番号」：SSIS-424 的字幕不能被 PPBD-424 认领。
-        digits = re.sub(r"\D", "", query.release)
-        if len(digits) >= 3 and digits in compact:
-            others = {re.sub(r"[^a-z0-9]", "", f"{a}{b}".lower())
-                      for a, b in RELEASE_RE.findall(haystack)}
-            others.discard("")
-            if others and want not in others:
-                return 0.0
+        # 没有明确番号时才允许数字段弱匹配，并要求数字边界，ABC-123 不得命中 ABC-1234。
+        if len(digits) >= 3 and re.search(rf"(?<![0-9]){re.escape(digits)}(?![0-9])", haystack):
             return max(ACCEPT_SCORE, 0.8)
     if not query.tokens:
         return 0.0
@@ -688,6 +688,25 @@ class _Gate:
         self._last = 0.0
         self._stamps: list[float] = []
 
+    def acquire(self, interval: float, hourly_limit: int, wait: bool) -> tuple[bool, float, str]:
+        """原子预约下一次请求槽位，返回 (能否刮, 需等待秒数, 阻塞原因)。
+
+        预约在锁内推进 `_last`，因此两个 worker 不会同时通过检查后再一起发请求。
+        wait=False 且尚未到时间时不占槽，供手动测试立即返回剩余秒数。
+        """
+        now = time.time()
+        with self._lock:
+            self._stamps = [t for t in self._stamps if now - t < 3600]
+            if hourly_limit and len(self._stamps) >= hourly_limit:
+                return False, 0.0, (f"最近一小时已刮削 {len(self._stamps)} 部，"
+                                    f"达到上限 {hourly_limit} 部")
+            wait_seconds = max(0.0, float(interval or 0) - (now - self._last))
+            if wait_seconds > 0 and not wait:
+                return True, wait_seconds, ""
+            self._last = now + wait_seconds
+            self._stamps.append(self._last)
+            return True, wait_seconds, ""
+
     def check(self, interval: float, hourly_limit: int) -> tuple[bool, float, str]:
         """→ (能不能刮, 还要等几秒, 不能刮的原因)"""
         now = time.time()
@@ -711,7 +730,7 @@ class _Gate:
         with self._lock:
             recent = [t for t in self._stamps if now - t < 3600]
             return {"used_last_hour": len(recent),
-                    "seconds_since_last": round(now - self._last, 1) if self._last else None}
+                    "seconds_since_last": round(max(0.0, now - self._last), 1) if self._last else None}
 
     def reset(self) -> None:
         with self._lock:
@@ -739,7 +758,7 @@ def scrape(video_name: str, settings: Any, duration: float = 0.0,
 
     interval = float(getattr(settings, "scrape_min_interval", 20.0) or 0)
     hourly = int(getattr(settings, "scrape_hourly_limit", 40) or 0)
-    ok, wait_seconds, why_not = GATE.check(interval, hourly)
+    ok, wait_seconds, why_not = GATE.acquire(interval, hourly, wait)
     if not ok:
         # 闸门到顶不是「站上没有」，是「本轮先别刮了」：标成阻塞，交给下一轮
         result.blocking = why_not or "刮削闸门未开"
@@ -755,7 +774,6 @@ def scrape(video_name: str, settings: Any, duration: float = 0.0,
     prefer = getattr(settings, "scrape_prefer", "zh")
 
     for name in order:
-        GATE.mark()
         result.attempted = True
         provider = PROVIDER_CLASSES[name](settings)
         ok, why = provider.available()

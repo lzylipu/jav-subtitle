@@ -6,6 +6,7 @@
 2. 两次刮削之间至少隔 N 秒，否则连刷同一个站会被封 IP；
 3. 每小时最多刮 N 部，超了就先转写，不许一次入队 2000 部把站方惹毛。
 """
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -150,6 +151,32 @@ class GateTest(unittest.TestCase):
         snap = scraping.GATE.snapshot()
         self.assertEqual(snap["used_last_hour"], 1)
         self.assertIsNotNone(snap["seconds_since_last"])
+
+    def test_concurrent_workers_reserve_interval_atomically(self):
+        self.settings.scrape_min_interval = 0.2
+        self.settings.scrape_hourly_limit = 0
+        provider_class = scraping.PROVIDER_CLASSES["subtitlecat"]
+        original_search = provider_class.search
+        stamps = []
+        barrier = threading.Barrier(2)
+
+        def timed_search(provider, query):
+            stamps.append(time.monotonic())
+            return original_search(provider, query)
+
+        provider_class.search = timed_search
+
+        def run(name):
+            barrier.wait()
+            scraping.scrape(name, self.settings, wait=True)
+
+        threads = [threading.Thread(target=run, args=(name,)) for name in ("a.mp4", "b.mp4")]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(len(stamps), 2)
+        self.assertGreaterEqual(abs(stamps[1] - stamps[0]), 0.18)
 
 
 class StatusEndpointTest(unittest.TestCase):

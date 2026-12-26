@@ -75,6 +75,14 @@ class ScoreTests(unittest.TestCase):
         query = scraping.build_query("ABP-123.mp4")
         self.assertLess(scraping.score_candidate(query, "ABP-041 MOTTO ENJOY"), scraping.ACCEPT_SCORE)
 
+    def test_release_prefix_cannot_match_longer_number(self):
+        query = scraping.build_query("ABC-123.mp4")
+        self.assertEqual(scraping.score_candidate(query, "ABC-1234 identical title"), 0.0)
+
+    def test_conflicting_release_rejects_even_with_identical_title(self):
+        query = scraping.build_query("ABC-123 相同标题.mp4")
+        self.assertEqual(scraping.score_candidate(query, "ABC-456 相同标题"), 0.0)
+
     def test_title_token_coverage_without_code(self):
         query = scraping.build_query("3-gatsu no Lion")
         self.assertGreaterEqual(scraping.score_candidate(query, "Sangatsu no Lion S1"), 0.0)

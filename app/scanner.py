@@ -63,30 +63,24 @@ def scan_media(root: str) -> dict[str, int]:
                         (stat.st_size, stat.st_mtime, fingerprint, stamp, path),
                     )
                 else:
-                    if not row["fingerprint"]:
-                        try:
-                            fingerprint = source_fingerprint(video, stat)
-                        except OSError:
-                            continue
-                        conn.execute("UPDATE media SET fingerprint=? WHERE path=?", (fingerprint, path))
                     # 只累加稳定次数，不动 updated_at：updated_at 语义是「上次内容变化时间」，
-                    # 每次扫描都刷新会让 120 秒稳定闸门永远不通过。
+                    # 每次扫描都刷新会让 120 秒稳定闸门永远不通过。指纹在实际生成产物时计算，
+                    # 不为全库巡检额外读取每部影片的首尾数据。
                     conn.execute(
                         "UPDATE media SET stable_scans=stable_scans+1,status='present' "
                         "WHERE path=?", (path,)
                     )
                 updated += 1
             else:
-                try:
-                    fingerprint = source_fingerprint(video, stat)
-                except OSError:
-                    continue
                 conn.execute(
                     "INSERT INTO media(path,size,mtime,fingerprint,discovered_at,updated_at) "
                     "VALUES(?,?,?,?,?,?)",
-                    (path, stat.st_size, stat.st_mtime, fingerprint, stamp, stamp),
+                    (path, stat.st_size, stat.st_mtime, "", stamp, stamp),
                 )
                 discovered += 1
+            if (discovered + updated) % 200 == 0:
+                # 大库扫描分批落盘，避免单个长写事务阻塞 Web 和 worker 的 SQLite 访问。
+                conn.commit()
     # 索引要跟硬盘对齐：这次没扫到的，标成「已删除」而不是继续留在列表里骗人
     missing = media_missing(str(root_path), seen)
     media_restore(revived & seen)
