@@ -88,6 +88,29 @@ class CleanupTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertIn("其他", rows[0][0])
 
+    def test_scoped_audio_cleanup_preserves_other_media_cache(self):
+        from app.pipeline import audio_path_for
+        selected = audio_path_for(self.movie / "PPPD-424.mp4")
+        other = audio_path_for(self.root / "其他" / "X.mp4")
+        selected.parent.mkdir(parents=True, exist_ok=True)
+        selected.write_bytes(b"selected")
+        other.write_bytes(b"other")
+        preview = cleanup.preview(str(self.root), str(self.movie), items=["audio"])
+        self.assertEqual(preview["items"]["audio"]["count"], 1)
+        cleanup.clean(str(self.root), str(self.movie), "zh-CN", ["audio"])
+        self.assertFalse(selected.exists())
+        self.assertTrue(other.exists())
+
+    def test_running_job_blocks_cleanup_without_deleting_records(self):
+        with connect() as conn:
+            job_id = conn.execute("SELECT id FROM jobs LIMIT 1").fetchone()[0]
+            conn.execute("UPDATE jobs SET status='running' WHERE id=?", (job_id,))
+        with self.assertRaises(ValueError):
+            cleanup.clean(str(self.root), "", "zh-CN", ["jobs"])
+        with connect() as conn:
+            count = conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
+        self.assertEqual(count, 2)
+
     def test_clean_index_and_tm(self):
         r = cleanup.clean(str(self.root), "", "zh-CN", ["index", "tm"])
         self.assertEqual(r["items"]["index"], 2)

@@ -12,7 +12,8 @@ import env
 
 from app import cleanup, pipeline, secretbox
 from app.config import Settings
-from app.db import connect, load_settings, media_get, save_settings
+from app.db import (StaleJobLease, claim, connect, finish, init_db, load_settings,
+                    media_get, media_missing, save_settings, source_fingerprint)
 from app.scanner import library_tree, scan_media
 from app.subtitles import Cue, render_srt, target_paths
 
@@ -75,6 +76,19 @@ class IndexReconcileTests(LifecycleBase):
             row = conn.execute("SELECT status FROM jobs WHERE video_path=?", (str(a),)).fetchone()
         self.assertEqual(row["status"], "pending")
 
+    def test_late_worker_cannot_overwrite_removed_job(self):
+        a = self.video("a.mp4")
+        self.scan()
+        pipeline.queue_indexed(force=True)
+        job = claim("scrape")
+        self.assertIsNotNone(job)
+        media_missing(str(self.tmp), set())
+        with self.assertRaises(StaleJobLease):
+            finish(job["id"], "done", "done", "late result")
+        with connect() as conn:
+            status = conn.execute("SELECT status FROM jobs WHERE id=?", (job["id"],)).fetchone()[0]
+        self.assertEqual(status, "removed")
+
 
 class ResumeStageTests(LifecycleBase):
     def test_existing_audio_resumes_from_asr(self):
@@ -95,6 +109,19 @@ class ResumeStageTests(LifecycleBase):
         stage, extra = pipeline.resume_stage(a, load_settings())
         self.assertEqual(stage, "translate")
         self.assertEqual(extra["ja_srt"], str(ja))
+
+    def test_same_path_media_change_invalidates_generated_cache(self):
+        a = self.video("a.mp4")
+        self.scan()
+        ja = pipeline.ja_work_path_for(a)
+        ja.parent.mkdir(parents=True, exist_ok=True)
+        ja.write_text("old subtitle", encoding="utf-8")
+        with connect() as conn:
+            conn.execute("UPDATE media SET cache_fingerprint=? WHERE path=?",
+                         (source_fingerprint(a), str(a)))
+        self.assertEqual(pipeline.resume_stage(a, load_settings())[0], "translate")
+        a.write_bytes(b"replacement video with a different size")
+        self.assertEqual(pipeline.resume_stage(a, load_settings()), ("scrape", {}))
 
     def test_existing_chinese_srt_is_done(self):
         a = self.video("a.mp4")

@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from .config import VIDEO_EXTENSIONS
-from .db import connect, media_missing, media_restore, now
+from .db import connect, media_missing, media_restore, now, source_fingerprint
 
 SKIP_DIRS = {".git", "@eaDir", "#recycle", ".Trash", "$RECYCLE.BIN", ".stfolder",
              "__pycache__", "node_modules", ".DS_Store"}
@@ -47,16 +47,28 @@ def scan_media(root: str) -> dict[str, int]:
                 continue
             path = str(video)
             seen.add(path)
-            row = conn.execute("SELECT size,mtime FROM media WHERE path=?", (path,)).fetchone()
+            row = conn.execute("SELECT size,mtime,fingerprint FROM media WHERE path=?", (path,)).fetchone()
             stamp = now()
             if row:
-                if row["size"] != stat.st_size or row["mtime"] != stat.st_mtime:
+                changed = row["size"] != stat.st_size or row["mtime"] != stat.st_mtime
+                if changed:
+                    try:
+                        fingerprint = source_fingerprint(video, stat)
+                    except OSError:
+                        continue
                     conn.execute(
-                        "UPDATE media SET size=?,mtime=?,updated_at=?,stable_scans=0,"
-                        "status='present' WHERE path=?",
-                        (stat.st_size, stat.st_mtime, stamp, path),
+                        "UPDATE media SET size=?,mtime=?,fingerprint=?,updated_at=?,stable_scans=0,"
+                        "status='present',ja_srt='',zh_srt='',audio='',asr_done=0,translate_done=0,"
+                        "scrape_state='',cache_fingerprint='invalid' WHERE path=?",
+                        (stat.st_size, stat.st_mtime, fingerprint, stamp, path),
                     )
                 else:
+                    if not row["fingerprint"]:
+                        try:
+                            fingerprint = source_fingerprint(video, stat)
+                        except OSError:
+                            continue
+                        conn.execute("UPDATE media SET fingerprint=? WHERE path=?", (fingerprint, path))
                     # 只累加稳定次数，不动 updated_at：updated_at 语义是「上次内容变化时间」，
                     # 每次扫描都刷新会让 120 秒稳定闸门永远不通过。
                     conn.execute(
@@ -65,9 +77,14 @@ def scan_media(root: str) -> dict[str, int]:
                     )
                 updated += 1
             else:
+                try:
+                    fingerprint = source_fingerprint(video, stat)
+                except OSError:
+                    continue
                 conn.execute(
-                    "INSERT INTO media(path,size,mtime,discovered_at,updated_at) VALUES(?,?,?,?,?)",
-                    (path, stat.st_size, stat.st_mtime, stamp, stamp),
+                    "INSERT INTO media(path,size,mtime,fingerprint,discovered_at,updated_at) "
+                    "VALUES(?,?,?,?,?,?)",
+                    (path, stat.st_size, stat.st_mtime, fingerprint, stamp, stamp),
                 )
                 discovered += 1
     # 索引要跟硬盘对齐：这次没扫到的，标成「已删除」而不是继续留在列表里骗人

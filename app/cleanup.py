@@ -11,7 +11,6 @@
 from __future__ import annotations
 
 import os
-import shutil
 from pathlib import Path
 from typing import Any
 
@@ -123,6 +122,30 @@ def artifacts_for(paths: list[str], target_language: str,
     return uniq
 
 
+def _scoped_cache(scope_path: Path, root: Path, target_language: str,
+                  kind: str) -> list[Path]:
+    """范围内媒体的缓存；子目录清理绝不退化成删除整个全局缓存目录。"""
+    base = (WORK_DIR if kind == "work" else AUDIO_DIR).expanduser().resolve()
+    if scope_path == root:
+        return [p for p in base.rglob("*") if p.is_file()] if base.exists() else []
+    where_media, params_media = _like(scope_path, root)
+    where_job, params_job = _job_where(scope_path, root)
+    with connect() as conn:
+        paths = [r["path"] for r in conn.execute(
+            f"SELECT path FROM media WHERE {where_media}", params_media).fetchall()]
+        paths += [r["video_path"] for r in conn.execute(
+            f"SELECT video_path FROM jobs WHERE {where_job}", params_job).fetchall()]
+    rows = _jobs_for(paths)
+    out = []
+    for path in artifacts_for(paths, target_language, rows):
+        try:
+            if path.resolve().is_relative_to(base):
+                out.append(path)
+        except OSError:
+            continue
+    return out
+
+
 def _jobs_for(paths: list[str]) -> list[dict]:
     if not paths:
         return []
@@ -147,6 +170,9 @@ def delete_jobs(job_ids: list[int], target_language: str = "zh-CN",
         marks = ",".join("?" * len(job_ids))
         rows = [dict(r) for r in conn.execute(
             f"SELECT * FROM jobs WHERE id IN ({marks})", job_ids).fetchall()]
+    active = [r["id"] for r in rows if r["status"] == "running"]
+    if active:
+        raise ValueError(f"任务 {active} 正在运行，请先终止并等待 worker 退出后再清理")
     paths = [r["video_path"] for r in rows]
     victims = artifacts_for(paths, target_language, rows)
     removed = 0
@@ -174,7 +200,7 @@ def delete_jobs(job_ids: list[int], target_language: str = "zh-CN",
     if reset_manifest:
         for path in paths:
             media_set(path, audio="", ja_srt="", zh_srt="", asr_done=0,
-                      translate_done=0, scrape_state="")
+                      translate_done=0, scrape_state="", cache_fingerprint="")
     if deleted:
         add_event(0, f"删除 {deleted} 条任务记录，清掉 {removed} 个产物文件", "warn")
     return {"jobs": deleted, "files": removed, "errors": errors}
@@ -301,12 +327,16 @@ def preview(media_root: str, scope: str = "", target_language: str = "zh-CN",
         }
 
     if "work" in wanted:
-        n, b = _dir_stat(WORK_DIR)
-        out["items"]["work"] = {"count": n, "bytes": b, "path": str(WORK_DIR)}
+        found = _scoped_cache(scope_path, root, target_language, "work")
+        out["items"]["work"] = {"count": len(found),
+                                "bytes": sum(p.stat().st_size for p in found),
+                                "path": str(WORK_DIR)}
 
     if "audio" in wanted:
-        n, b = _dir_stat(AUDIO_DIR)
-        out["items"]["audio"] = {"count": n, "bytes": b, "path": str(AUDIO_DIR)}
+        found = _scoped_cache(scope_path, root, target_language, "audio")
+        out["items"]["audio"] = {"count": len(found),
+                                 "bytes": sum(p.stat().st_size for p in found),
+                                 "path": str(AUDIO_DIR)}
 
     if "tm" in wanted:
         with connect() as conn:
@@ -347,6 +377,13 @@ def clean(media_root: str, scope: str = "", target_language: str = "zh-CN",
     where_media, params_media = _like(scope_path, root)
     where_job, params_job = _job_where(scope_path, root)
 
+    if wanted and any(item in wanted for item in ("jobs", "orphans", "subtitles", "work", "audio")):
+        with connect() as conn:
+            active = [r["id"] for r in conn.execute(
+                f"SELECT id FROM jobs WHERE status='running' AND {where_job}", params_job).fetchall()]
+        if active:
+            raise ValueError(f"范围内仍有运行中任务 {active}，请先终止并等待退出后再清理")
+
     if "jobs" in wanted:
         with connect() as conn:
             ids = [r["id"] for r in conn.execute(
@@ -374,16 +411,26 @@ def clean(media_root: str, scope: str = "", target_language: str = "zh-CN",
         result["errors"].extend(errors)
 
     if "work" in wanted:
-        n, _b = _dir_stat(WORK_DIR)
-        shutil.rmtree(WORK_DIR, ignore_errors=True)
-        WORK_DIR.mkdir(parents=True, exist_ok=True)
-        result["items"]["work"] = n
+        found = _scoped_cache(scope_path, root, target_language, "work")
+        for path in found:
+            try:
+                path.unlink()
+                result["items"]["work"] = result["items"].get("work", 0) + 1
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                result["errors"].append(f"{path}: {exc}")
 
     if "audio" in wanted:
-        n, _b = _dir_stat(AUDIO_DIR)
-        shutil.rmtree(AUDIO_DIR, ignore_errors=True)
-        AUDIO_DIR.mkdir(parents=True, exist_ok=True)
-        result["items"]["audio"] = n
+        found = _scoped_cache(scope_path, root, target_language, "audio")
+        for path in found:
+            try:
+                path.unlink()
+                result["items"]["audio"] = result["items"].get("audio", 0) + 1
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                result["errors"].append(f"{path}: {exc}")
 
     if "tm" in wanted:
         with connect() as conn:

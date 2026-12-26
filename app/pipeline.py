@@ -16,8 +16,9 @@ from pathlib import Path
 from . import asr, scraping, subtitles
 from .config import AUDIO_DIR, DATA_DIR, Settings
 from .db import (
-    BEIJING, add_event, advance, claim, connect, counter_add, counter_get, counter_reserve,
-    fail, finish, load_settings, media_get, media_set, now, stage_label, today, tm_lookup,
+    BEIJING, StaleJobLease, add_event, advance, claim, connect, counter_add, counter_get, counter_reserve,
+    fail, finish, load_settings, media_cache_matches, media_get, media_set, now, source_fingerprint,
+    stage_label, today, tm_lookup,
     tm_store, update_job,
 )
 from .ratelimit import limiter
@@ -127,6 +128,9 @@ def resume_stage(video: Path, settings: Settings) -> tuple[str, dict]:
     media = media_get(str(video)) or {}
     if _usable(target) and not settings.overwrite_existing:
         return "done", {"zh_srt": str(target)}
+    if not media_cache_matches(media, video):
+        # 同路径换片后，路径哈希不变的旧音频/日文字幕一律不得续用。
+        return "scrape", {}
     if _usable(sidecar_ja):
         return "translate", {"ja_srt": str(sidecar_ja)}
     recorded_ja = Path(media.get("ja_srt") or "")
@@ -388,7 +392,8 @@ def _write_scraped(job: dict, settings: Settings, video: Path, target: Path,
     subtitles.atomic_write(working, rendered, overwrite=True)
     if settings.keep_japanese_srt:
         subtitles.atomic_write(japanese, rendered, overwrite=True)
-    media_set(str(video), scrape_state="ja", ja_srt=str(working))
+    media_set(str(video), scrape_state="ja", ja_srt=str(working),
+              cache_fingerprint=source_fingerprint(video))
     advance(job["id"], "translate", 70,
             f"刮削到日文字幕（{result.source_name}，{len(result.cues)} 条），跳过转写",
             ja_srt=str(working), detected_language="ja", char_count=chars)
@@ -442,7 +447,7 @@ def handle_extract(job: dict, settings: Settings) -> None:
         # 上次抽过、任务删了又加回来：直接复用，省几十分钟
         add_event(job["id"], f"复用已有音频：{audio.name}", "info")
     check_abort()
-    media_set(str(video), audio=str(audio))
+    media_set(str(video), audio=str(audio), cache_fingerprint=source_fingerprint(video))
     advance(job["id"], "asr", 10, "音频已提取", audio_path=str(audio))
 
 
@@ -535,6 +540,7 @@ def handle_asr(job: dict, settings: Settings) -> None:
         audio.unlink(missing_ok=True)
 
     media_set(str(video), ja_srt=str(working), asr_done=1,
+              cache_fingerprint=source_fingerprint(video),
               audio="" if not settings.keep_audio else str(audio))
     advance(job["id"], "translate", 70, f"转写完成 {len(cues)} 条（{elapsed:.0f} 秒）",
             ja_srt=str(working), char_count=sum(len(c.text) for c in cues),
@@ -709,6 +715,9 @@ def _loop(stage: str, index: int) -> None:
                       "info")
             try:
                 handler(job, settings)
+            except StaleJobLease as exc:
+                # 清理、失效扫描或重新领取已撤销本次租约，晚到结果直接丢弃。
+                log.info("discard stale worker result for job %s: %s", job["id"], exc)
             except JobCancelled as exc:
                 # 用户点「终止」：直接置失败，不算重试次数，也不自动排队。
                 update_job(job["id"], status="failed", error=str(exc),
@@ -768,7 +777,8 @@ def recover_stale() -> int:
     """进程重启后，把上次跑到一半的任务放回队列。"""
     with connect() as conn:
         cur = conn.execute(
-            "UPDATE jobs SET status='pending', message='重启后恢复' WHERE status='running'")
+            "UPDATE jobs SET status='pending',message='重启后恢复',lease_id='' "
+            "WHERE status='running'")
         return cur.rowcount
 
 

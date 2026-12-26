@@ -763,8 +763,11 @@ class DeleteJobsBody(BaseModel):
 @app.delete("/api/jobs/{job_id}")
 def delete_one(job_id: int, subtitles: bool = True, audio: bool = True):
     """删一条任务，连带它产出的音频和字幕。原视频不动。"""
-    result = cleanup.delete_jobs([job_id], load_settings().target_language,
-                                 subtitles=subtitles, audio=audio)
+    try:
+        result = cleanup.delete_jobs([job_id], load_settings().target_language,
+                                     subtitles=subtitles, audio=audio)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
     if result["jobs"] == 0:
         raise HTTPException(404, "任务不存在")
     return {"ok": True, **result}
@@ -798,13 +801,16 @@ def delete_many(body: DeleteJobsBody):
     with connect() as conn:
         rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
     ids = [r["id"] for r in rows]
+    try:
+        result = cleanup.delete_jobs(ids, settings.target_language,
+                                     subtitles=body.subtitles, audio=body.audio)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
     if body.index and rows:
         paths = sorted({r["video_path"] for r in rows})
         with connect() as conn:
             marks = ",".join("?" * len(paths))
             conn.execute(f"DELETE FROM media WHERE path IN ({marks})", paths)
-    result = cleanup.delete_jobs(ids, settings.target_language,
-                                 subtitles=body.subtitles, audio=body.audio)
     return {"ok": True, **result, "count": result["jobs"]}
 
 

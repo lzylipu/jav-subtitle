@@ -1,8 +1,10 @@
 """SQLite storage: schema, settings, job queue, translation memory, counters."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import secrets
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -34,7 +36,9 @@ CREATE TABLE IF NOT EXISTS media (
     zh_srt TEXT NOT NULL DEFAULT '',
     audio TEXT NOT NULL DEFAULT '',
     asr_done INTEGER NOT NULL DEFAULT 0,
-    translate_done INTEGER NOT NULL DEFAULT 0
+    translate_done INTEGER NOT NULL DEFAULT 0,
+    fingerprint TEXT NOT NULL DEFAULT '',
+    cache_fingerprint TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS jobs (
@@ -62,7 +66,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     created_at TEXT NOT NULL,
     started_at TEXT NOT NULL DEFAULT '',
     finished_at TEXT NOT NULL DEFAULT '',
-    updated_at REAL NOT NULL DEFAULT 0
+    updated_at REAL NOT NULL DEFAULT 0,
+    lease_id TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_jobs_queue ON jobs(status, stage, next_attempt_at);
 CREATE INDEX IF NOT EXISTS idx_jobs_updated ON jobs(updated_at);
@@ -122,6 +127,7 @@ def connect() -> Iterator[sqlite3.Connection]:
 MIGRATIONS = (
     ("jobs", "scrape_round", "INTEGER NOT NULL DEFAULT 0"),
     ("jobs", "scrape_blocked", "INTEGER NOT NULL DEFAULT 0"),
+    ("jobs", "lease_id", "TEXT NOT NULL DEFAULT ''"),
     # 媒体索引从「有没有这个文件」升级成「这部片干到哪一步了」。
     # 全部按视频路径记录，删任务不会把进度一起删掉。
     ("media", "status", "TEXT NOT NULL DEFAULT 'present'"),
@@ -131,6 +137,8 @@ MIGRATIONS = (
     ("media", "audio", "TEXT NOT NULL DEFAULT ''"),
     ("media", "asr_done", "INTEGER NOT NULL DEFAULT 0"),
     ("media", "translate_done", "INTEGER NOT NULL DEFAULT 0"),
+    ("media", "fingerprint", "TEXT NOT NULL DEFAULT ''"),
+    ("media", "cache_fingerprint", "TEXT NOT NULL DEFAULT ''"),
 )
 
 
@@ -148,6 +156,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
 
 
 def init_db() -> None:
+    _CLAIM.job_id = None
+    _CLAIM.lease_id = ""
     with connect() as conn:
         conn.executescript(SCHEMA)
         _migrate(conn)
@@ -205,8 +215,15 @@ def job_events(job_id: int, limit: int = 200) -> list[dict[str, Any]]:
 # ---------------------------------------------------------------- queue
 
 
+class StaleJobLease(RuntimeError):
+    """任务已被删除、替换或取消后，旧 worker 试图继续写入。"""
+
+
+_CLAIM = threading.local()
+
+
 def claim(stage: str) -> dict[str, Any] | None:
-    """原子领取一个待处理任务。多线程/多进程都安全（单条 UPDATE 带子查询）。"""
+    """原子领取任务并颁发运行租约，旧 worker 的晚到写入必须被拒绝。"""
     with connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(
@@ -216,23 +233,37 @@ def claim(stage: str) -> dict[str, Any] | None:
         ).fetchone()
         if row is None:
             return None
+        lease = secrets.token_urlsafe(18)
         conn.execute(
-            "UPDATE jobs SET status='running', updated_at=?, started_at=CASE WHEN started_at='' "
+            "UPDATE jobs SET status='running',lease_id=?,updated_at=?,started_at=CASE WHEN started_at='' "
             "THEN ? ELSE started_at END WHERE id=?",
-            (datetime.now(timezone.utc).timestamp(), now(), row["id"]),
+            (lease, datetime.now(timezone.utc).timestamp(), now(), row["id"]),
         )
         data = dict(row)
     data["status"] = "running"
+    data["lease_id"] = lease
+    _CLAIM.job_id = data["id"]
+    _CLAIM.lease_id = lease
     return data
 
 
 def update_job(job_id: int, **fields: Any) -> None:
     if not fields:
         return
+    expected_lease = fields.pop("expected_lease", None)
+    if expected_lease is None and getattr(_CLAIM, "job_id", None) == job_id:
+        expected_lease = getattr(_CLAIM, "lease_id", "")
     fields["updated_at"] = datetime.now(timezone.utc).timestamp()
     keys = ", ".join(f"{k}=?" for k in fields)
     with connect() as conn:
-        conn.execute(f"UPDATE jobs SET {keys} WHERE id=?", (*fields.values(), job_id))
+        if expected_lease:
+            cur = conn.execute(
+                f"UPDATE jobs SET {keys} WHERE id=? AND lease_id=? AND status='running'",
+                (*fields.values(), job_id, expected_lease))
+            if cur.rowcount == 0:
+                raise StaleJobLease(f"任务 {job_id} 已被取消、删除或重新领取，停止旧 worker 写入")
+        else:
+            conn.execute(f"UPDATE jobs SET {keys} WHERE id=?", (*fields.values(), job_id))
 
 
 STAGE_LABELS = {"scrape": "刮削", "extract": "抽音频", "asr": "转写", "translate": "翻译"}
@@ -394,8 +425,36 @@ def counter_reserve(key: str, need: float, budget: float) -> tuple[bool, float]:
 # ---------------------------------------------------------------- media manifest
 
 
+def source_fingerprint(video: Path, stat: os.stat_result | None = None) -> str:
+    """轻量源文件指纹：大小 + 首尾各 1MiB，避免为队列重哈希整部电影。"""
+    info = stat or video.stat()
+    digest = hashlib.sha256()
+    digest.update(str(info.st_size).encode("ascii"))
+    with video.open("rb") as handle:
+        digest.update(handle.read(1024 * 1024))
+        if info.st_size > 1024 * 1024:
+            handle.seek(max(0, info.st_size - 1024 * 1024))
+            digest.update(handle.read(1024 * 1024))
+    return f"{info.st_size}:{digest.hexdigest()}"
+
+
+def media_cache_matches(media: dict[str, Any], video: Path) -> bool:
+    """只有产物指纹与当前源文件一致，路径哈希缓存才允许续跑。"""
+    if not media:
+        return True
+    try:
+        info = video.stat()
+    except OSError:
+        return False
+    cached = str(media.get("cache_fingerprint") or "")
+    if cached:
+        return cached == source_fingerprint(video, info)
+    # 老库没有产物指纹时保留兼容；但扫描已确认文件发生变化就必须重来。
+    return media.get("size") == info.st_size and media.get("mtime") == info.st_mtime
+
+
 MEDIA_STATE_FIELDS = ("status", "scrape_state", "ja_srt", "zh_srt", "audio",
-                      "asr_done", "translate_done")
+                      "asr_done", "translate_done", "cache_fingerprint")
 
 
 def media_get(path: str) -> dict[str, Any] | None:
@@ -430,7 +489,7 @@ def media_missing(root: str, seen: set[str]) -> int:
             conn.execute("UPDATE media SET status='missing' WHERE path=?", (path,))
             # 已经完成/跳过的历史不动，只把还没跑完的从队列里摘出去
             conn.execute(
-                "UPDATE jobs SET status='removed', message='源文件已不存在' "
+                "UPDATE jobs SET status='removed',message='源文件已不存在',lease_id='' "
                 "WHERE video_path=? AND status IN ('pending','failed','running')", (path,))
     return len(stale)
 
