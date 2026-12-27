@@ -191,7 +191,7 @@ class ResumeStageTests(LifecycleBase):
 
 
 class DeleteTests(LifecycleBase):
-    def test_delete_job_removes_artifacts_but_never_the_video(self):
+    def test_delete_job_removes_cache_but_never_media_subtitles_or_video(self):
         a = self.video("a.mp4")
         self.scan()
         pipeline.queue_indexed(force=True)
@@ -203,12 +203,22 @@ class DeleteTests(LifecycleBase):
         ja = pipeline.ja_work_path_for(a)
         ja.parent.mkdir(parents=True, exist_ok=True)
         ja.write_text("1\n00:00:00,000 --> 00:00:01,000\nテスト\n", encoding="utf-8")
-        result = cleanup.delete_jobs([job_id], "zh-CN")
+        # 媒体库里的成品字幕/日文旁挂字幕属于只写不删，即使任务记录里指向它们也不能动
+        zh_side = a.with_suffix(".zh-CN.srt")
+        ja_side = a.with_suffix(".ja.srt")
+        zh_side.write_text("zh", encoding="utf-8")
+        ja_side.write_text("ja", encoding="utf-8")
+        with connect() as conn:
+            conn.execute("UPDATE jobs SET zh_srt=?, ja_srt=? WHERE id=?",
+                         (str(zh_side), str(ja_side), job_id))
+        result = cleanup.delete_jobs([job_id], "zh-CN", subtitles=True)
         self.assertEqual(result["jobs"], 1)
         self.assertEqual(result["files"], 2)
         self.assertFalse(audio.exists())
         self.assertFalse(ja.exists())
         self.assertTrue(a.exists(), "原视频绝不删")
+        self.assertTrue(zh_side.exists(), "媒体库中文字幕绝不删")
+        self.assertTrue(ja_side.exists(), "媒体库日文字幕绝不删")
         with connect() as conn:
             self.assertIsNone(conn.execute("SELECT 1 FROM jobs WHERE id=?", (job_id,)).fetchone())
 

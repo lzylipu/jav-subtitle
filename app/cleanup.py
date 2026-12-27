@@ -1,12 +1,11 @@
 """清理与重置。
 
-用户会在跑了半截、想改配置重来的时候卡住：没有地方删任务、删索引、删跑坏的字幕。
-这里把所有「重来」要用到的动作集中起来，全部走同一个入口，且**必须先预览再执行**。
-
+清理只允许动持久化数据目录里的**缓存**（抽出来的音频、工作目录里的中间字幕）。
 铁律：
-- 只删数据库记录、工作目录里的中间文件、以及媒体目录里的 `.srt` 字幕；
-- 永远不碰原视频（扩展名白名单 + 后缀检查双重拦）；
-- 删除范围一律限制在媒体根目录内，路径逃逸直接报错。
+- 媒体库里的视频、`.srt` 字幕一律只写不删，任何清理入口都不碰；
+- SQLite 数据库（索引、任务记录、翻译记忆）的批量清理已从清理框移除；
+- 原视频永远不碰；
+- 作用范围限制在媒体根目录内，路径逃逸直接报错。
 """
 from __future__ import annotations
 
@@ -14,20 +13,13 @@ import os
 from pathlib import Path
 from typing import Any
 
-from .config import AUDIO_DIR, DATA_DIR, VIDEO_EXTENSIONS
+from .config import AUDIO_DIR, DATA_DIR
 from .db import add_event, connect, media_set
 from .pipeline import WORK_DIR, audio_path_for, ja_work_path_for
-from .subtitles import assert_subtitle_path, target_paths
+from .subtitles import assert_subtitle_path
 
-# 可清理的项。顺序就是 UI 上的顺序。
-# orphans = 源文件已经不在、但索引/任务/产物还留着的记录，单独列一项，
-# 让用户能「一键删干净」，不用为了清几千条死记录去删整个库。
-ITEMS = ("jobs", "orphans", "index", "subtitles", "work", "audio", "tm")
-
-
-def _subtitle_kinds(target_language: str) -> tuple[str, ...]:
-    lang = (target_language or "zh-CN").replace("_", "-")
-    return (f".{lang}.srt", ".ja.srt")
+# 只保留真正的缓存项。媒体库字幕 / 索引 / 任务 / 翻译记忆都不在其中。
+ITEMS = ("work", "audio")
 
 
 def _scope(media_root: str, scope: str) -> Path:
@@ -56,16 +48,6 @@ def _job_where(scope_path: Path, root: Path) -> tuple[str, tuple[Any, ...]]:
     return "(video_path = ? OR video_path LIKE ?)", (str(scope_path), prefix + "%")
 
 
-def _iter_subtitles(scope_path: Path, kinds: tuple[str, ...]):
-    if not scope_path.is_dir():
-        return
-    for current, dirs, files in os.walk(scope_path, followlinks=False):
-        dirs[:] = [d for d in dirs if d not in {"@eaDir", "#recycle", ".Trash"}]
-        for name in files:
-            if name.endswith(kinds):
-                yield Path(current) / name
-
-
 def _dir_stat(path: Path) -> tuple[int, int]:
     """(文件数, 字节数)"""
     if not path.exists():
@@ -91,34 +73,54 @@ def _orphan_media(scope_path: Path, root: Path) -> list[str]:
     return [r["path"] for r in rows]
 
 
-def artifacts_for(paths: list[str], target_language: str,
-                  rows: list[dict] | None = None) -> list[Path]:
-    """这些视频对应的中间产物（音频 / 工作字幕 / 旁边的 .ja.srt / 中文成品）。
+def _cache_roots() -> tuple[Path, ...]:
+    """允许清理的缓存根目录；数据库文件、媒体目录都不在列表里。"""
+    return (AUDIO_DIR.expanduser().resolve(), WORK_DIR.expanduser().resolve())
 
-    老任务按 job id 命名的文件也一起算进来，否则删任务只删记录、文件永远留在盘上。
+
+def _is_cache_file(path: Path) -> bool:
+    try:
+        resolved = path.resolve()
+    except OSError:
+        return False
+    if not resolved.is_file():
+        return False
+    return any(resolved.is_relative_to(root) for root in _cache_roots())
+
+
+def artifacts_for(paths: list[str], target_language: str = "zh-CN",
+                  rows: list[dict] | None = None) -> list[Path]:
+    """这些视频对应的**缓存**产物：抽取音频 / 工作目录临时字幕。
+
+    只返回 DATA_DIR/audio 与 DATA_DIR/work 里的文件；媒体库旁的
+    `.ja.srt` / `.zh-CN.srt` 永远不进入删除清单。``target_language`` 参数仅为
+    兼容旧调用保留。
     """
+    del target_language
     out: list[Path] = []
     for video in paths:
         video_path = Path(video)
         out.append(audio_path_for(video_path))
         out.append(ja_work_path_for(video_path))
-        target, sidecar_ja = target_paths(video_path, target_language)
-        out.extend([sidecar_ja, target])
     for row in rows or []:
-        for key in ("audio_path", "ja_srt", "zh_srt"):
+        for key in ("audio_path", "ja_srt"):
             value = (row.get(key) or "").strip()
             if value:
                 out.append(Path(value))
-    # 去重且只保留存在的
+    # 去重、只保留缓存目录里真实存在的文件
     seen: set[str] = set()
     uniq: list[Path] = []
     for path in out:
-        key = str(path)
+        try:
+            resolved = path.resolve()
+        except OSError:
+            continue
+        key = str(resolved)
         if key in seen:
             continue
         seen.add(key)
-        if path.exists():
-            uniq.append(path)
+        if _is_cache_file(resolved):
+            uniq.append(resolved)
     return uniq
 
 
@@ -126,8 +128,10 @@ def _scoped_cache(scope_path: Path, root: Path, target_language: str,
                   kind: str) -> list[Path]:
     """范围内媒体的缓存；子目录清理绝不退化成删除整个全局缓存目录。"""
     base = (WORK_DIR if kind == "work" else AUDIO_DIR).expanduser().resolve()
+    if not base.exists():
+        return []
     if scope_path == root:
-        return [p for p in base.rglob("*") if p.is_file()] if base.exists() else []
+        return [p for p in base.rglob("*") if p.is_file()]
     where_media, params_media = _like(scope_path, root)
     where_job, params_job = _job_where(scope_path, root)
     with connect() as conn:
@@ -157,13 +161,14 @@ def _jobs_for(paths: list[str]) -> list[dict]:
 
 
 def delete_jobs(job_ids: list[int], target_language: str = "zh-CN",
-                subtitles: bool = True, audio: bool = True,
+                subtitles: bool = False, audio: bool = True,
                 reset_manifest: bool = True) -> dict[str, Any]:
-    """删任务记录，并把它们产出的音频/字幕一并删掉。
+    """删任务记录，并清掉它们对应的缓存音频/工作字幕。
 
-    只删 .srt 和抽出来的音频，永远不碰原视频；路径不在媒体根目录内的一律跳过。
-    索引里的进度（media 表）同步清空，否则下次入队会以为「已经做过了」。
+    媒体库里的 `.zh-CN.srt` / `.ja.srt` 永远不删；``subtitles`` 参数仅为兼容
+    旧接口保留，不再有任何删除媒体字幕的效果。
     """
+    del subtitles
     if not job_ids:
         return {"jobs": 0, "files": 0, "errors": []}
     with connect() as conn:
@@ -178,8 +183,6 @@ def delete_jobs(job_ids: list[int], target_language: str = "zh-CN",
     removed = 0
     errors: list[str] = []
     for path in victims:
-        if not subtitles and path.suffix.lower() == ".srt":
-            continue
         if path.suffix.lower() in {".wav", ".m4a", ".mp3", ".flac"} and not audio:
             continue
         if path.name.endswith((".mp4", ".mkv", ".avi", ".ts", ".m2ts", ".mov", ".rmvb", ".wmv")):
@@ -202,17 +205,12 @@ def delete_jobs(job_ids: list[int], target_language: str = "zh-CN",
             media_set(path, audio="", ja_srt="", zh_srt="", asr_done=0,
                       translate_done=0, scrape_state="", cache_fingerprint="")
     if deleted:
-        add_event(0, f"删除 {deleted} 条任务记录，清掉 {removed} 个产物文件", "warn")
+        add_event(0, f"删除 {deleted} 条任务记录，清掉 {removed} 个缓存文件（媒体库字幕保留）", "warn")
     return {"jobs": deleted, "files": removed, "errors": errors}
 
 
 def _cache_only(paths: list[Path], media_root: Path) -> list[Path]:
-    """只保留缓存目录（DATA_DIR 内）里的文件，媒体目录里的一律丢掉。
-
-    换文件名/换扩展名（例如 `X.mp4` 换成 `X.mkv`）时，旧索引行被判成失效，
-    但新旧片子共用同一个 `X.zh-CN.srt`——清失效时要是顺手把这个 .srt 删了，
-    还在盘上的新片字幕就没了。缓存里的音频/工作字幕才是真属于这条失效记录的。
-    """
+    """只保留缓存目录（DATA_DIR 内）里的文件，媒体目录里的一律丢掉。"""
     data_root = DATA_DIR.expanduser().resolve()
     out: list[Path] = []
     for path in paths:
@@ -224,7 +222,8 @@ def _cache_only(paths: list[Path], media_root: Path) -> list[Path]:
             continue
         if resolved.is_relative_to(media_root):
             continue
-        out.append(path)
+        if any(resolved.is_relative_to(root) for root in _cache_roots()):
+            out.append(path)
     return out
 
 
@@ -240,9 +239,7 @@ def orphans_cache_artifacts(paths: list[str], target_language: str,
 def delete_orphans(scope_path: Path, root: Path, target_language: str = "zh-CN") -> dict[str, Any]:
     """删掉「源文件已不存在」的那批索引、任务记录与缓存产物。
 
-    只动数据库记录和缓存目录（音频 / 工作字幕）；媒体目录里的 .srt 字幕
-    一个都不碰——换文件名 / 换扩展名时新旧片子共用同名的 .zh-CN.srt，
-    这里删了会把还在盘上的新片字幕一起删掉。
+    缓存产物只限 DATA_DIR 里的音频/工作字幕；媒体目录里的 `.srt` 字幕一个都不碰。
     """
     paths = _orphan_media(scope_path, root)
     if not paths:
@@ -276,55 +273,12 @@ def delete_orphans(scope_path: Path, root: Path, target_language: str = "zh-CN")
 
 def preview(media_root: str, scope: str = "", target_language: str = "zh-CN",
             items: list[str] | None = None) -> dict[str, Any]:
-    """先算清楚每一项会删多少，不执行任何删除。"""
+    """先算清楚缓存清理会删多少，不执行任何删除。"""
     root = Path(media_root).expanduser().resolve()
     scope_path = _scope(media_root, scope)
-    kinds = _subtitle_kinds(target_language)
     wanted = [i for i in (items or ITEMS) if i in ITEMS]
-
-    where_media, params_media = _like(scope_path, root)
-    where_job, params_job = _job_where(scope_path, root)
-
     out: dict[str, Any] = {"scope": str(scope_path), "root": str(root),
                            "media_root": str(root), "items": {}}
-
-    if "jobs" in wanted:
-        with connect() as conn:
-            row = conn.execute(
-                f"SELECT COUNT(*) AS n FROM jobs WHERE {where_job}", params_job).fetchone()
-            per = conn.execute(
-                f"SELECT status, COUNT(*) AS n FROM jobs WHERE {where_job} GROUP BY status",
-                params_job).fetchall()
-        out["items"]["jobs"] = {"count": row["n"],
-                                "by_status": {r["status"]: r["n"] for r in per}}
-
-    if "index" in wanted:
-        with connect() as conn:
-            row = conn.execute(
-                f"SELECT COUNT(*) AS n FROM media WHERE {where_media}", params_media).fetchone()
-        out["items"]["index"] = {"count": row["n"]}
-
-    if "orphans" in wanted:
-        paths = _orphan_media(scope_path, root)
-        rows = _jobs_for(paths)
-        victims = orphans_cache_artifacts(paths, target_language, rows, root)
-        out["items"]["orphans"] = {
-            "count": len(paths),
-            "videos": len(paths),
-            "jobs": len(rows),
-            "files": len(victims),
-            "bytes": sum(p.stat().st_size for p in victims),
-            "samples": paths[:5],
-        }
-
-    if "subtitles" in wanted:
-        found = list(_iter_subtitles(scope_path, kinds))
-        out["items"]["subtitles"] = {
-            "count": len(found),
-            "bytes": sum(p.stat().st_size for p in found if p.exists()),
-            "suffixes": list(kinds),
-            "samples": [str(p) for p in found[:5]],
-        }
 
     if "work" in wanted:
         found = _scoped_cache(scope_path, root, target_language, "work")
@@ -338,107 +292,44 @@ def preview(media_root: str, scope: str = "", target_language: str = "zh-CN",
                                  "bytes": sum(p.stat().st_size for p in found),
                                  "path": str(AUDIO_DIR)}
 
-    if "tm" in wanted:
-        with connect() as conn:
-            row = conn.execute("SELECT COUNT(*) AS n FROM tm").fetchone()
-        out["items"]["tm"] = {"count": row["n"]}
-
     return out
-
-
-def _unlink_all(paths) -> tuple[int, list[str]]:
-    removed = 0
-    errors: list[str] = []
-    for path in paths:
-        try:
-            assert_subtitle_path(path)          # 后缀白名单，非 .srt 一律拒绝
-            path.unlink()
-            removed += 1
-        except FileNotFoundError:
-            pass
-        except Exception as exc:                # noqa: BLE001 - 单个文件失败不该中断整批
-            errors.append(f"{path}: {exc}")
-    return removed, errors
 
 
 def clean(media_root: str, scope: str = "", target_language: str = "zh-CN",
           items: list[str] | None = None, also_remove_video_lock: bool = True) -> dict[str, Any]:
-    """执行清理。返回每一项实际删掉的数量。
+    """执行缓存清理。只删 DATA_DIR 中 audio/work 目录里的文件。
 
-    调用方应先调 :func:`preview` 让用户确认。
+    不删媒体库字幕、不删索引/任务/翻译记忆数据库记录、不碰原视频。
     """
+    del also_remove_video_lock
     root = Path(media_root).expanduser().resolve()
     scope_path = _scope(media_root, scope)
-    kinds = _subtitle_kinds(target_language)
     wanted = [i for i in (items or ITEMS) if i in ITEMS]
     result: dict[str, Any] = {"scope": str(scope_path), "items": {},
                               "errors": []}
+    if not wanted:
+        return result
 
-    where_media, params_media = _like(scope_path, root)
     where_job, params_job = _job_where(scope_path, root)
+    with connect() as conn:
+        active = [r["id"] for r in conn.execute(
+            f"SELECT id FROM jobs WHERE status='running' AND {where_job}", params_job).fetchall()]
+    if active:
+        raise ValueError(f"范围内仍有运行中任务 {active}，请先终止并等待退出后再清理缓存")
 
-    if wanted and any(item in wanted for item in ("jobs", "orphans", "subtitles", "work", "audio")):
-        with connect() as conn:
-            active = [r["id"] for r in conn.execute(
-                f"SELECT id FROM jobs WHERE status='running' AND {where_job}", params_job).fetchall()]
-        if active:
-            raise ValueError(f"范围内仍有运行中任务 {active}，请先终止并等待退出后再清理")
-
-    if "jobs" in wanted:
-        with connect() as conn:
-            ids = [r["id"] for r in conn.execute(
-                f"SELECT id FROM jobs WHERE {where_job}", params_job).fetchall()]
-            if ids:
-                marks = ",".join("?" * len(ids))
-                conn.execute(f"DELETE FROM events WHERE job_id IN ({marks})", ids)
-                conn.execute(f"DELETE FROM jobs WHERE id IN ({marks})", ids)
-        result["items"]["jobs"] = len(ids)
-
-    if "index" in wanted:
-        with connect() as conn:
-            cur = conn.execute(f"DELETE FROM media WHERE {where_media}", params_media)
-            result["items"]["index"] = cur.rowcount
-
-    if "orphans" in wanted:
-        res = delete_orphans(scope_path, root, target_language)
-        result["items"]["orphans"] = res["index"]
-        result["errors"].extend(res["errors"])
-
-    if "subtitles" in wanted:
-        found = list(_iter_subtitles(scope_path, kinds))
-        removed, errors = _unlink_all(found)
-        result["items"]["subtitles"] = removed
-        result["errors"].extend(errors)
-
-    if "work" in wanted:
-        found = _scoped_cache(scope_path, root, target_language, "work")
+    for kind in wanted:
+        found = _scoped_cache(scope_path, root, target_language, kind)
         for path in found:
             try:
                 path.unlink()
-                result["items"]["work"] = result["items"].get("work", 0) + 1
+                result["items"][kind] = result["items"].get(kind, 0) + 1
             except FileNotFoundError:
                 pass
             except OSError as exc:
                 result["errors"].append(f"{path}: {exc}")
-
-    if "audio" in wanted:
-        found = _scoped_cache(scope_path, root, target_language, "audio")
-        for path in found:
-            try:
-                path.unlink()
-                result["items"]["audio"] = result["items"].get("audio", 0) + 1
-            except FileNotFoundError:
-                pass
-            except OSError as exc:
-                result["errors"].append(f"{path}: {exc}")
-
-    if "tm" in wanted:
-        with connect() as conn:
-            cur = conn.execute("DELETE FROM tm")
-            result["items"]["tm"] = cur.rowcount
 
     label = " / ".join(f"{k} {v}" for k, v in result["items"].items())
-    add_event(0, f"清理完成（范围 {scope_path}）：{label or '无可清理项'}", "warn")
+    add_event(0, f"清理缓存（范围 {scope_path}）：{label or '无可清理项'}", "info")
     return result
 
 

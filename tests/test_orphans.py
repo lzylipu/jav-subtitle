@@ -171,9 +171,10 @@ class CleanOrphansTests(OrphanBase):
         self._mk("A/X.mkv")          # 用户换成了同一部番号、另一种格式
         self._scan()
 
-        preview = cleanup.preview(str(self.root), "", "zh-CN", ["orphans"])
-        self.assertEqual(preview["items"]["orphans"]["files"], 1,
-                         "预览也只把缓存里的音频算进去，媒体目录的 .srt 不算")
+        victims = cleanup.orphans_cache_artifacts([str(gone)], "zh-CN", None, self.root)
+        self.assertEqual(len(victims), 1,
+                         "失效记录的清理清单只算缓存里的音频，媒体目录的 .srt 不算")
+        self.assertEqual(victims[0].resolve(), audio.resolve())
 
         result = cleanup.delete_orphans(self.root, self.root, "zh-CN")
         self.assertEqual(result["index"], 1, "只有旧扩展名那条索引失效")

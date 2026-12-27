@@ -280,7 +280,7 @@ class CleanupMovedToMainTest(unittest.TestCase):
         self.assertIn('id="cleanFromLib"', stack)
         self.assertNotIn('cleanFromJobs', stack)
         self.assertNotIn('>清理…<', stack)
-        self.assertIn('>清理</button>', stack)
+        self.assertIn('>清理缓存</button>', stack)
 
     def test_cleanup_dialog_has_the_controls(self):
         page = html()
@@ -288,7 +288,9 @@ class CleanupMovedToMainTest(unittest.TestCase):
         for el_id in ("cleanScope", "cleanUseLib", "cleanPreview", "cleanRun",
                       "cleanCancel", "cleanOut", "cleanScopeHint"):
             self.assertIn(f'id="{el_id}"', page)
-        self.assertEqual(len(re.findall(r'name="item" value="(?:jobs|index|subtitles|work|audio|tm)"', page)), 6)
+        self.assertEqual(len(re.findall(r'name="item" value="(?:work|audio)"', page)), 2)
+        for forbidden in ('value="jobs"', 'value="index"', 'value="subtitles"', 'value="tm"'):
+            self.assertNotIn(forbidden, page, "清理框只允许缓存项")
 
     def test_dialog_is_not_a_form_so_stray_enter_cant_submit(self):
         page = html()

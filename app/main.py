@@ -754,14 +754,14 @@ class DeleteJobsBody(BaseModel):
     status: str = ""              # 或者按状态（removed / failed / skipped / done）
     stage: str = ""               # 或者按阶段
     scope: str = ""               # 或者按目录（含子目录），空 = 整个媒体根目录
-    subtitles: bool = True        # 连 .srt 一起删
-    audio: bool = True            # 连抽出来的音频一起删
+    subtitles: bool = False       # 兼容旧参数；媒体库字幕现在永不删除
+    audio: bool = True            # 连缓存里的抽取音频一起删
     index: bool = False           # 连索引里那一行也删（默认保留，只清任务）
 
 
 @app.delete("/api/jobs/{job_id}")
-def delete_one(job_id: int, subtitles: bool = True, audio: bool = True):
-    """删一条任务，连带它产出的音频和字幕。原视频不动。"""
+def delete_one(job_id: int, subtitles: bool = False, audio: bool = True):
+    """删一条任务，只清缓存里的音频/工作字幕；媒体库成品字幕和原视频不动。"""
     try:
         result = cleanup.delete_jobs([job_id], load_settings().target_language,
                                      subtitles=subtitles, audio=audio)
@@ -774,7 +774,7 @@ def delete_one(job_id: int, subtitles: bool = True, audio: bool = True):
 
 @app.post("/api/jobs/delete")
 def delete_many(body: DeleteJobsBody):
-    """按 id / 状态 / 阶段 / 目录批量删任务，并清掉它们的产物。"""
+    """按 id / 状态 / 阶段 / 目录批量删任务，只清缓存里的音频/工作字幕。"""
     settings = load_settings()
     media_root = Path(settings.media_root).expanduser().resolve()
     where, params = [], []
@@ -981,13 +981,13 @@ def reset_limiter():
 
 class CleanBody(BaseModel):
     scope: str = ""              # 空 = 整个媒体根目录
-    items: list[str] = []        # jobs / index / subtitles / work / audio / tm
+    items: list[str] = []        # 只允许 work / audio（缓存）
     confirm: bool = False        # 必须显式 true 才真删
 
 
 @app.get("/api/clean/preview")
 def clean_preview(scope: str = "", items: str = ""):
-    """先看会删多少，不动手。items 用逗号分隔，空表示全部。"""
+    """先看缓存会清多少，不动手。items 只支持 work/audio，空表示全部缓存项。"""
     settings = load_settings()
     wanted = [i.strip() for i in items.split(",") if i.strip()] or None
     try:
@@ -1004,18 +1004,18 @@ def clean_usage():
 
 @app.post("/api/clean")
 def clean_run(body: CleanBody):
-    """执行清理。没带 confirm=true 直接 400 —— 这个接口是真删文件，不能误触。"""
+    """执行缓存清理。只清 DATA_DIR 里的音频/工作文件，不删媒体库字幕与数据库。"""
     if not body.confirm:
         raise HTTPException(400, "需要 confirm=true 才会执行清理")
     if not body.items:
         raise HTTPException(400, "items 不能为空")
-    known = [i for i in body.items if i in cleanup.ITEMS]
-    if not known:
-        raise HTTPException(400, f"不认识要清理的项：{body.items}")
+    unknown = [i for i in body.items if i not in cleanup.ITEMS]
+    if unknown:
+        raise HTTPException(400, f"只能清理缓存项 {list(cleanup.ITEMS)}，不支持：{unknown}")
     settings = load_settings()
     try:
         result = cleanup.clean(settings.media_root, body.scope,
-                               settings.target_language, known)
+                               settings.target_language, body.items)
     except (FileNotFoundError, ValueError) as exc:
         raise HTTPException(400, str(exc)) from exc
     return result
@@ -1080,13 +1080,13 @@ AI_HELP = {
         {"method": "GET", "path": "/api/jobs/{id}/events", "desc": "单个任务日志"},
         {"method": "POST", "path": "/api/jobs/{id}/retry", "desc": "重试单个任务"},
         {"method": "POST", "path": "/api/jobs/retry-failed", "desc": "重试全部失败"},
-        {"method": "DELETE", "path": "/api/jobs/{id}?subtitles=1&audio=1",
-         "desc": "删一条任务，连带删掉它产出的音频和字幕（原视频不动）"},
+        {"method": "DELETE", "path": "/api/jobs/{id}?audio=1",
+         "desc": "删一条任务并清缓存音频/工作字幕（媒体库字幕、原视频不动）"},
         {"method": "POST", "path": "/api/jobs/delete",
-         "body": {"status": "removed", "subtitles": True, "audio": True},
-         "desc": "按 ids/status/stage/scope 批量删任务并清产物"},
+         "body": {"status": "removed", "audio": True},
+         "desc": "按 ids/status/stage/scope 批量删任务并清缓存（媒体库字幕不动）"},
         {"method": "POST", "path": "/api/clean/orphans?scope=",
-         "desc": "清掉源文件已不存在的索引、任务和产物"},
+         "desc": "清掉源文件已不存在的索引、任务和缓存（媒体库字幕不动）"},
         {"method": "POST", "path": "/api/scrape/restart",
          "desc": "未完成任务全部回到刮削队列第 1 轮（不动已抽好的音频）"},
         {"method": "POST", "path": "/api/jobs/{id}/priority", "body": {"delta": 10}, "desc": "调整优先级"},
