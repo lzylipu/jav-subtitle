@@ -5,7 +5,7 @@
 An end-to-end pipeline that turns Japanese films/dramas on your NAS into Simplified Chinese subtitles — automatically, one file after another.
 
 - **Never touches the originals**: only creates `*.srt` sidecar files (suffix whitelist enforced before every write)
-- **Media-library subtitles are write-only**: no cleanup or delete-task button removes `.srt` files from media folders; cleanup only clears cached audio and work files under `DATA_DIR`
+- **Media-library files are read/write-only, never deleted**: no cleanup or delete-task button removes any file from media folders, including program-written subtitles and original local subtitles of any format; cleanup only removes records/cache under `DATA_DIR` (config/DB dir)
 - Skips files that already have Chinese subtitles; never overwrites by default
 - Output layout: `Movie.mkv` + `Movie.zh-CN.srt` in the same folder
 - Built for **hundreds to thousands** of files running for days or weeks; survives restarts

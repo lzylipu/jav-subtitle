@@ -1,9 +1,10 @@
 """清理与重置。
 
-清理只允许动持久化数据目录里的**缓存**（抽出来的音频、工作目录里的中间字幕）。
+清理允许动配置/数据目录（DATA_DIR）里的数据库记录和缓存：
+任务记录、媒体索引、失效记录、翻译记忆、抽取音频、临时工作字幕。
 铁律：
-- 媒体库里的视频、`.srt` 字幕一律只写不删，任何清理入口都不碰；
-- SQLite 数据库（索引、任务记录、翻译记忆）的批量清理已从清理框移除；
+- 媒体库（所有媒体目录）里的文件一律只读/只写、绝不删除，包括程序写进去的
+  和原本自带的字幕，不管能不能识别，任何清理入口都不碰；
 - 原视频永远不碰；
 - 作用范围限制在媒体根目录内，路径逃逸直接报错。
 """
@@ -18,8 +19,8 @@ from .db import add_event, connect, media_set
 from .pipeline import WORK_DIR, audio_path_for, ja_work_path_for
 from .subtitles import assert_subtitle_path
 
-# 只保留真正的缓存项。媒体库字幕 / 索引 / 任务 / 翻译记忆都不在其中。
-ITEMS = ("work", "audio")
+# 可清理的配置/数据库/缓存项。媒体库里的字幕（subtitles）永远不在可清理列表里。
+ITEMS = ("jobs", "orphans", "index", "work", "audio", "tm")
 
 
 def _scope(media_root: str, scope: str) -> Path:
@@ -273,12 +274,43 @@ def delete_orphans(scope_path: Path, root: Path, target_language: str = "zh-CN")
 
 def preview(media_root: str, scope: str = "", target_language: str = "zh-CN",
             items: list[str] | None = None) -> dict[str, Any]:
-    """先算清楚缓存清理会删多少，不执行任何删除。"""
+    """先算清楚清理会删多少，不执行任何删除。媒体库文件不计入、也永远不会删。"""
     root = Path(media_root).expanduser().resolve()
     scope_path = _scope(media_root, scope)
     wanted = [i for i in (items or ITEMS) if i in ITEMS]
     out: dict[str, Any] = {"scope": str(scope_path), "root": str(root),
                            "media_root": str(root), "items": {}}
+    where_media, params_media = _like(scope_path, root)
+    where_job, params_job = _job_where(scope_path, root)
+
+    if "jobs" in wanted:
+        with connect() as conn:
+            row = conn.execute(
+                f"SELECT COUNT(*) AS n FROM jobs WHERE {where_job}", params_job).fetchone()
+            per = conn.execute(
+                f"SELECT status, COUNT(*) AS n FROM jobs WHERE {where_job} GROUP BY status",
+                params_job).fetchall()
+        out["items"]["jobs"] = {"count": row["n"],
+                                "by_status": {r["status"]: r["n"] for r in per}}
+
+    if "index" in wanted:
+        with connect() as conn:
+            row = conn.execute(
+                f"SELECT COUNT(*) AS n FROM media WHERE {where_media}", params_media).fetchone()
+        out["items"]["index"] = {"count": row["n"]}
+
+    if "orphans" in wanted:
+        paths = _orphan_media(scope_path, root)
+        rows = _jobs_for(paths)
+        victims = orphans_cache_artifacts(paths, target_language, rows, root)
+        out["items"]["orphans"] = {
+            "count": len(paths),
+            "videos": len(paths),
+            "jobs": len(rows),
+            "files": len(victims),
+            "bytes": sum(p.stat().st_size for p in victims),
+            "samples": paths[:5],
+        }
 
     if "work" in wanted:
         found = _scoped_cache(scope_path, root, target_language, "work")
@@ -292,14 +324,19 @@ def preview(media_root: str, scope: str = "", target_language: str = "zh-CN",
                                  "bytes": sum(p.stat().st_size for p in found),
                                  "path": str(AUDIO_DIR)}
 
+    if "tm" in wanted:
+        with connect() as conn:
+            row = conn.execute("SELECT COUNT(*) AS n FROM tm").fetchone()
+        out["items"]["tm"] = {"count": row["n"]}
+
     return out
 
 
 def clean(media_root: str, scope: str = "", target_language: str = "zh-CN",
           items: list[str] | None = None, also_remove_video_lock: bool = True) -> dict[str, Any]:
-    """执行缓存清理。只删 DATA_DIR 中 audio/work 目录里的文件。
+    """执行清理：配置目录/数据库/缓存可清，媒体库里的文件一律不删。
 
-    不删媒体库字幕、不删索引/任务/翻译记忆数据库记录、不碰原视频。
+    不会删除媒体库目录里的任何文件（包括所有 `.srt` 字幕与原视频）。
     """
     del also_remove_video_lock
     root = Path(media_root).expanduser().resolve()
@@ -309,27 +346,66 @@ def clean(media_root: str, scope: str = "", target_language: str = "zh-CN",
                               "errors": []}
     if not wanted:
         return result
-
+    where_media, params_media = _like(scope_path, root)
     where_job, params_job = _job_where(scope_path, root)
-    with connect() as conn:
-        active = [r["id"] for r in conn.execute(
-            f"SELECT id FROM jobs WHERE status='running' AND {where_job}", params_job).fetchall()]
-    if active:
-        raise ValueError(f"范围内仍有运行中任务 {active}，请先终止并等待退出后再清理缓存")
 
-    for kind in wanted:
-        found = _scoped_cache(scope_path, root, target_language, kind)
+    if any(item in wanted for item in ("jobs", "orphans", "work", "audio")):
+        with connect() as conn:
+            active = [r["id"] for r in conn.execute(
+                f"SELECT id FROM jobs WHERE status='running' AND {where_job}",
+                params_job).fetchall()]
+        if active:
+            raise ValueError(f"范围内仍有运行中任务 {active}，请先终止并等待退出后再清理")
+
+    if "jobs" in wanted:
+        with connect() as conn:
+            ids = [r["id"] for r in conn.execute(
+                f"SELECT id FROM jobs WHERE {where_job}", params_job).fetchall()]
+            if ids:
+                marks = ",".join("?" * len(ids))
+                conn.execute(f"DELETE FROM events WHERE job_id IN ({marks})", ids)
+                conn.execute(f"DELETE FROM jobs WHERE id IN ({marks})", ids)
+        result["items"]["jobs"] = len(ids)
+
+    if "index" in wanted:
+        with connect() as conn:
+            cur = conn.execute(f"DELETE FROM media WHERE {where_media}", params_media)
+            result["items"]["index"] = cur.rowcount
+
+    if "orphans" in wanted:
+        res = delete_orphans(scope_path, root, target_language)
+        result["items"]["orphans"] = res["index"]
+        result["errors"].extend(res["errors"])
+
+    if "work" in wanted:
+        found = _scoped_cache(scope_path, root, target_language, "work")
         for path in found:
             try:
                 path.unlink()
-                result["items"][kind] = result["items"].get(kind, 0) + 1
+                result["items"]["work"] = result["items"].get("work", 0) + 1
             except FileNotFoundError:
                 pass
             except OSError as exc:
                 result["errors"].append(f"{path}: {exc}")
 
+    if "audio" in wanted:
+        found = _scoped_cache(scope_path, root, target_language, "audio")
+        for path in found:
+            try:
+                path.unlink()
+                result["items"]["audio"] = result["items"].get("audio", 0) + 1
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                result["errors"].append(f"{path}: {exc}")
+
+    if "tm" in wanted:
+        with connect() as conn:
+            cur = conn.execute("DELETE FROM tm")
+            result["items"]["tm"] = cur.rowcount
+
     label = " / ".join(f"{k} {v}" for k, v in result["items"].items())
-    add_event(0, f"清理缓存（范围 {scope_path}）：{label or '无可清理项'}", "info")
+    add_event(0, f"清理（范围 {scope_path}）：{label or '无可清理项'}（媒体库文件未删除）", "info")
     return result
 
 

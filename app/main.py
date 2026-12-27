@@ -981,13 +981,13 @@ def reset_limiter():
 
 class CleanBody(BaseModel):
     scope: str = ""              # 空 = 整个媒体根目录
-    items: list[str] = []        # 只允许 work / audio（缓存）
+    items: list[str] = []        # jobs / orphans / index / work / audio / tm（字幕不可清理）
     confirm: bool = False        # 必须显式 true 才真删
 
 
 @app.get("/api/clean/preview")
 def clean_preview(scope: str = "", items: str = ""):
-    """先看缓存会清多少，不动手。items 只支持 work/audio，空表示全部缓存项。"""
+    """先看会删多少，不动手。items 用逗号分隔，空表示全部可清理项；字幕不计入。"""
     settings = load_settings()
     wanted = [i.strip() for i in items.split(",") if i.strip()] or None
     try:
@@ -1004,14 +1004,14 @@ def clean_usage():
 
 @app.post("/api/clean")
 def clean_run(body: CleanBody):
-    """执行缓存清理。只清 DATA_DIR 里的音频/工作文件，不删媒体库字幕与数据库。"""
+    """执行清理：配置/数据库记录与缓存可清；媒体库里的任何文件（含字幕）绝不删。"""
     if not body.confirm:
         raise HTTPException(400, "需要 confirm=true 才会执行清理")
     if not body.items:
         raise HTTPException(400, "items 不能为空")
     unknown = [i for i in body.items if i not in cleanup.ITEMS]
     if unknown:
-        raise HTTPException(400, f"只能清理缓存项 {list(cleanup.ITEMS)}，不支持：{unknown}")
+        raise HTTPException(400, f"媒体库字幕不可清理；只支持：{list(cleanup.ITEMS)}，不支持：{unknown}")
     settings = load_settings()
     try:
         result = cleanup.clean(settings.media_root, body.scope,

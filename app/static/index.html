@@ -442,7 +442,7 @@ pre.help{background:var(--field);border:1px solid var(--line);border-radius:16px
       <button class="ghost" id="reindex" title="扫描当前目录，更新索引（有索引就是重建，没有就是新建）">索引</button>
       <button class="ghost" id="libUp" title="回到上一级目录">上一级</button>
       <button class="primary" id="enqueueSel" title="把勾选的目录里没处理过的视频批量加入队列">批量加入队列</button>
-      <button class="ghost" id="cleanFromLib" title="清理缓存（抽取音频与临时工作字幕），不动媒体库字幕">清理缓存</button>
+      <button class="ghost" id="cleanFromLib" title="清理任务记录、索引、翻译记忆和缓存；媒体库里的任何文件（含字幕）都不会删">清理</button>
     </div>
     <div class="metaRow">
       <div class="crumb" id="crumb"></div>
@@ -701,8 +701,8 @@ pre.help{background:var(--field);border:1px solid var(--line);border-radius:16px
 
   <!-- 清理：属于「库与任务」的功能，从两个面板的「清理…」按钮打开，不再放在设置页 -->
   <dialog id="cleanDlg">
-    <h3 style="margin:0 0 4px">清理缓存</h3>
-    <p class="hint" style="margin:0 0 12px">只清理持久化目录里的缓存音频和临时工作字幕。<b>媒体库里的 .srt 字幕只写不删</b>，原视频、任务记录和数据库都不会动。</p>
+    <h3 style="margin:0 0 4px">清理</h3>
+    <p class="hint" style="margin:0 0 12px">清理配置/数据库目录里的任务记录、索引、缓存等。<b>媒体库里的任何文件（包括程序写入的和原本自带的 .srt 字幕、原视频）永远只读/只写不删。</b></p>
     <div class="cleanBody">
       <label>作用范围<span class="mono" id="cleanScopeHint"></span>
         <div class="tokenbox">
@@ -711,15 +711,19 @@ pre.help{background:var(--field);border:1px solid var(--line);border-radius:16px
         </div>
       </label>
       <div class="cleanGrid">
-        <label class="check"><input type="checkbox" name="item" value="work" checked>临时工作文件<span class="cdesc">缓存目录里的半成品日文字幕（翻译过程用）</span></label>
-        <label class="check"><input type="checkbox" name="item" value="audio" checked>抽出来的音频<span class="cdesc">缓存目录里的 wav，占空间最大的一块</span></label>
+        <label class="check"><input type="checkbox" name="item" value="jobs" checked>任务记录<span class="cdesc">队列里的排队/完成/失败记录和它们的日志</span></label>
+        <label class="check"><input type="checkbox" name="item" value="orphans">已删除文件的记录<span class="cdesc">源文件已经不在的索引 + 任务记录 + 缓存音频/工作字幕（媒体库字幕不碰）</span></label>
+        <label class="check"><input type="checkbox" name="item" value="index">媒体索引<span class="cdesc">扫描出来的文件清单，删了重新扫描就回来（不会删媒体文件）</span></label>
+        <label class="check"><input type="checkbox" name="item" value="work">临时工作文件<span class="cdesc">配置目录缓存里的半成品日文字幕</span></label>
+        <label class="check"><input type="checkbox" name="item" value="audio">抽出来的音频<span class="cdesc">配置目录缓存里的 wav，占空间最大的一块</span></label>
+        <label class="check"><input type="checkbox" name="item" value="tm">翻译记忆<span class="cdesc">数据库里的翻译缓存，清了下次要重新花钱</span></label>
       </div>
-      <div class="hint" id="cleanOut">点「看看会删什么」会列出缓存文件数量和占用空间，不会动手。</div>
+      <div class="hint" id="cleanOut">点「看看会删什么」会列出每一项的数量和占用空间，不会动手。媒体库字幕不在可清理范围内。</div>
     </div>
     <div class="dlgActions">
       <button type="button" class="ghost" id="cleanCancel">关闭</button>
       <button type="button" class="ghost" id="cleanPreview">看看会删什么</button>
-      <button type="button" class="danger" id="cleanRun" disabled>确认清理缓存</button>
+      <button type="button" class="danger" id="cleanRun" disabled>确认清理</button>
     </div>
   </dialog>
 </main>
@@ -1203,8 +1207,7 @@ $('purgeRemoved').onclick = async () => {
     toast('没有失效记录。删掉源文件后点一次「索引」，这里就会列出数量', 'info');
     return;
   }
-  if (!confirm(`清掉 ${n} 条失效记录？\n\n会删掉：索引里这些已经不存在的条目、它们残留的任务记录、` +
-               `缓存目录里抽出来的音频和工作字幕。\n媒体目录里的 .srt 字幕一个字都不会动。\n原视频本来就不在盘上了，不会删掉任何现存文件。`)) return;
+  if (!confirm(`清掉 ${n} 条失效记录？\n\n会删掉：数据库里的失效索引条目、残留任务记录，以及配置目录缓存里抽出来的音频和工作字幕。\n媒体库里的任何文件（包括所有 .srt 字幕）一个字都不会动；原视频不在盘上，也不会删掉任何现存文件。`)) return;
   try {
     const r = await withBusy($('purgeRemoved'), '清理中…',
       () => api('/api/clean/orphans', 'POST', undefined, {timeout: 300000}));
@@ -1288,10 +1291,16 @@ function fmtBytes(n) {
 function describeClean(r) {
   const parts = [];
   const it = r.items || {};
+  if (it.jobs) parts.push(`任务记录 ${it.jobs.count} 条` +
+    (Object.keys(it.jobs.by_status || {}).length ? `（${Object.entries(it.jobs.by_status).map(([k, v]) => `${statusText(k)} ${v}`).join('、')}）` : ''));
+  if (it.index) parts.push(`媒体索引 ${it.index.count} 条`);
+  if (it.orphans) parts.push(`已删除文件 ${it.orphans.videos} 部 / 任务 ${it.orphans.jobs} 条 / ` +
+    `缓存 ${it.orphans.files} 个 / ${fmtBytes(it.orphans.bytes)}`);
   if (it.work) parts.push(`临时工作字幕 ${it.work.count} 个 / ${fmtBytes(it.work.bytes)}`);
   if (it.audio) parts.push(`缓存音频 ${it.audio.count} 个 / ${fmtBytes(it.audio.bytes)}`);
+  if (it.tm) parts.push(`翻译记忆 ${it.tm.count} 条`);
   const scope = r.scope === r.root ? '整个媒体根目录' : r.scope;
-  return `范围：${scope}<br>会清理：${parts.length ? parts.join('；') : '没有可清理的缓存'}（媒体库字幕不会被删）`;
+  return `范围：${scope}<br>会清理：${parts.length ? parts.join('；') : '没有可清理的'}（媒体库里的任何文件都不会被删）`;
 }
 
 $('cleanUseLib').onclick = () => {
@@ -1323,7 +1332,7 @@ $('cleanPreview').onclick = async () => {
 
 $('cleanRun').onclick = async () => {
   if (!cleanReady) { toast('先点「先看看会删什么」', 'err'); return; }
-  if (!confirm(`确认清理缓存？\n\n范围：${cleanReady.scope}\n\n只会删缓存里的音频和工作字幕；媒体库里的 .srt 字幕、任务记录和数据库都不会动。`)) return;
+  if (!confirm(`确认清理？\n\n范围：${cleanReady.scope}\n\n只会删上面列出的配置/数据库记录和缓存；媒体库里的任何文件（包括所有 .srt 字幕和原视频）都不会动。`)) return;
   const out = $('cleanOut');
   try {
     const r = await withBusy($('cleanRun'), '清理中…', () => api('/api/clean', 'POST', {
@@ -1331,15 +1340,16 @@ $('cleanRun').onclick = async () => {
     }, {timeout: 300000}));
     const done = Object.entries(r.items || {}).map(([k, v]) =>
       `${CLEAN_LABEL[k] || k} ${v}`).join('；') || '无';
-    out.textContent = `已清理缓存：${done}（媒体库字幕未删除）` + (r.errors?.length ? `｜有 ${r.errors.length} 个文件删不掉：${r.errors[0]}` : '');
-    toast('缓存清理完成，媒体库字幕保留');
+    out.textContent = `已清理：${done}（媒体库文件未删除）` + (r.errors?.length ? `｜有 ${r.errors.length} 个文件删不掉：${r.errors[0]}` : '');
+    toast('清理完成，媒体库文件未删除');
     cleanReady = null;
     $('cleanRun').disabled = true;
     refresh(); loadLibrary(state.libPath || '');
   } catch (e) { toast('清理失败：' + e.message, 'err'); }
 };
 
-const CLEAN_LABEL = {work: '临时工作字幕', audio: '缓存音频'};
+const CLEAN_LABEL = {jobs: '任务记录', index: '媒体索引', orphans: '失效记录',
+                     work: '临时工作字幕', audio: '缓存音频', tm: '翻译记忆'};
 
 // ---------------------------------------------------------------- 设置页全局保存
 // 整页只有一个保存入口（标题右侧的 保存 / 取消 / 重置）。
