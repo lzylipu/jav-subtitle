@@ -142,7 +142,7 @@ class ShellFillsWidthTest(unittest.TestCase):
                       "  height:38px;min-width:84px;padding:0 14px;font-size:14px;", page)
         self.assertIn(".jobBar>select{height:38px;min-width:0;width:auto;padding:0 10px;font-size:14px}", page)
         # 媒体库栏：同一高度，桌面一行排开
-        self.assertIn(".bar.libBar{display:flex;gap:6px;align-items:stretch;margin:0 0 14px}", page)
+        self.assertIn(str(".bar.libBar{display:flex;gap:6px;align-items:stretch;margin:0 0 14px;flex:0 0 auto}"), page)
         self.assertIn(".libBar>button{display:inline-flex;align-items:center;justify-content:center;\n"
                       "  height:38px;", page)
         # 窄屏：三按钮三等分一行 + 两下拉二等分一行，媒体库 2×2
@@ -201,14 +201,14 @@ class ShellFillsWidthTest(unittest.TestCase):
     def test_both_panes_share_one_vertical_rhythm(self):
         """两栏使用相同的两行标题和 head14/bar14/meta12 垂直间距。"""
         page = html()
-        self.assertIn(".paneHead{display:block;height:auto;min-height:0;margin:0 0 14px;overflow:visible}", page)
+        self.assertIn(".paneHead{display:block;height:auto;min-height:0;margin:0 0 14px;overflow:visible;flex:0 0 auto}", page)
         self.assertIn(".paneHead .hint{display:block;margin:2px 0 0;line-height:18px;\n"
                       "  white-space:normal;overflow:visible;text-overflow:clip}", page)
         self.assertIn(".bar.jobBar{display:grid;grid-template-columns:auto auto auto "
-                      "minmax(0,1fr) minmax(0,1fr);\n  gap:8px;align-items:stretch;margin:0 0 14px}", page)
-        self.assertIn(".bar.libBar{display:flex;gap:6px;align-items:stretch;margin:0 0 14px}", page)
+                      "minmax(0,1fr) minmax(0,1fr);\n  gap:8px;align-items:stretch;margin:0 0 14px;flex:0 0 auto}", page)
+        self.assertIn(".bar.libBar{display:flex;gap:6px;align-items:stretch;margin:0 0 14px;flex:0 0 auto}", page)
         self.assertIn(".metaRow{display:flex;align-items:center;gap:8px;height:24px;min-height:24px;\n"
-                      "  margin:0 0 12px", page)
+                      "  margin:0 0 12px;font-size:12px;color:var(--muted);overflow:hidden;flex:0 0 auto", page)
         self.assertNotIn('class="infoLine"', page)
         self.assertNotIn('class="scrollHint"', page)
         # 两栏各一个 metaRow，且都在表格前面（不许有一栏把提示放表格后面）
