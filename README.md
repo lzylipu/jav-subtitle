@@ -265,21 +265,21 @@ docker compose logs subtitle | grep -A6 首次启动
 
 ```bash
 # 一屏快照：计数 + 运行中 + 失败 + 最近日志 + 限流状态
-curl -H "Authorization: Bearer hs_xxx" http://192.168.1.10:8000/api/ai/overview
+curl -H "Authorization: Bearer hs_xxx" http://192.0.2.10:8000/api/ai/overview
 
 # 完整接口清单
-curl -H "Authorization: Bearer hs_xxx" http://192.168.1.10:8000/api/ai/help
+curl -H "Authorization: Bearer hs_xxx" http://192.0.2.10:8000/api/ai/help
 
 # 全局日志
-curl -H "Authorization: Bearer hs_xxx" "http://192.168.1.10:8000/api/logs?limit=100"
+curl -H "Authorization: Bearer hs_xxx" "http://192.0.2.10:8000/api/logs?limit=100"
 
 # 停止队列：不再领新任务，正在跑的那条跑完为止
 curl -X POST -H "Authorization: Bearer hs_xxx" \
      -H "Content-Type: application/json" \
-     -d '{"reason":"磁盘要满了"}' http://192.168.1.10:8000/api/queue/stop
+     -d '{"reason":"磁盘要满了"}' http://192.0.2.10:8000/api/queue/stop
 
 # 终止：中断正在跑的任务（已写出的字幕不回滚，任务标 failed，不会自动重排）
-curl -X POST -H "Authorization: Bearer hs_xxx" http://192.168.1.10:8000/api/queue/terminate
+curl -X POST -H "Authorization: Bearer hs_xxx" http://192.0.2.10:8000/api/queue/terminate
 ```
 
 主要接口：

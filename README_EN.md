@@ -207,11 +207,11 @@ The *AI 接入* page exposes a control surface:
 - Mark it *read-only* to allow queries but forbid pause/retry/enqueue
 
 ```bash
-curl -H "Authorization: Bearer hs_xxx" http://192.168.1.10:8000/api/ai/overview
-curl -H "Authorization: Bearer hs_xxx" http://192.168.1.10:8000/api/ai/help
-curl -H "Authorization: Bearer hs_xxx" "http://192.168.1.10:8000/api/logs?limit=100"
+curl -H "Authorization: Bearer hs_xxx" http://192.0.2.10:8000/api/ai/overview
+curl -H "Authorization: Bearer hs_xxx" http://192.0.2.10:8000/api/ai/help
+curl -H "Authorization: Bearer hs_xxx" "http://192.0.2.10:8000/api/logs?limit=100"
 curl -X POST -H "Authorization: Bearer hs_xxx" -H "Content-Type: application/json" \
-     -d '{"reason":"disk almost full"}' http://192.168.1.10:8000/api/queue/pause
+     -d '{"reason":"disk almost full"}' http://192.0.2.10:8000/api/queue/pause
 ```
 
 ---
