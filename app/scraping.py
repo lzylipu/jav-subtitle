@@ -18,10 +18,10 @@ SSIS-698 / ABP-123 / SNIS-001）逐个站点验过：
 | Addic7ed | 只有剧集，要逐级跳页面 + 验证码，抓不了 |
 | Nyaa | 只有种子，拿不到字幕文件 |
 | Subf2m | 3/8 有站页但页面 JS 渲染，拿不到下载链 |
-| Kitsunekko | 动漫专用，日文字幕，免密钥，实测可用 |
+| Kitsunekko | 动漫专用日文字幕，免密钥；这类影片用不上，代码保留但接口层不启用 |
 
-所以默认顺序是 `subtitlecat,kitsunekko`：前者包这类影片，后者补动漫。
-SubDL / OpenSubtitles 留在代码里但默认不排——填了 key 才轮到它们。
+所以默认顺序只有 `subtitlecat`。Kitsunekko / SubDL / OpenSubtitles 留在代码里但接口层不再启用——
+老配置里写了也不会去请求（见 `ACTIVE_PROVIDERS`）。
 
 ## 顺序与短路
 
